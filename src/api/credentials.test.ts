@@ -1,6 +1,8 @@
 import { HttpClient } from '../http/client.js';
 import { CredentialsAPI } from './credentials.js';
 import {
+  AuthMethodAPIKey,
+  AuthMethodAPIKeyInHeader,
   CredentialGrantCredentials,
   CredentialGrantToken,
   CredentialProviderGoogleSA,
@@ -73,6 +75,34 @@ describe('CredentialsAPI', () => {
 
     expect(result.data[0]?.auth_provider_id).toBe('asch_abc');
     expect(result.data[0]).not.toHaveProperty('custom_provider_id');
+  });
+
+  it('should deserialize company grouping on listAvailable() catalog entries', async () => {
+    const available = [
+      {
+        slug: 'slack-bot',
+        provider: 'slack',
+        type: 'oauth',
+        name: 'Slack Bot',
+        short_name: 'Slack',
+        description: 'Workspace bot token',
+        allows_byok: false,
+        available: true,
+        has_managed: true,
+        connection_scope: CredentialScopeTeam,
+        company: {
+          name: 'Slack',
+          icon_url: 'https://slack.com/icon.png',
+          website: 'https://slack.com',
+        },
+      },
+    ];
+    mockJsonResponse(available);
+
+    const result = await api().listAvailable();
+
+    expect(result.data[0]?.company?.name).toBe('Slack');
+    expect(result.data[0]?.company?.website).toBe('https://slack.com');
   });
 
   it('should deserialize connection_scope and nested app/credential grants on listAvailable()', async () => {
@@ -252,6 +282,34 @@ describe('CredentialsAPI', () => {
     expect(result.data[0]?.auth_provider_id).toBe('asch_cfg_1');
   });
 
+  it('should deserialize company grouping on getConfigs() merged views', async () => {
+    const configs = [
+      {
+        slug: 'github',
+        provider: 'github',
+        type: 'oauth',
+        name: 'GitHub',
+        short_name: 'GitHub',
+        description: 'GitHub OAuth',
+        allows_byok: false,
+        available: true,
+        has_managed: true,
+        connection_scope: CredentialScopeUser,
+        company: {
+          name: 'GitHub',
+          website: 'https://github.com',
+          docs_url: 'https://docs.github.com',
+        },
+      },
+    ];
+    mockJsonResponse(configs);
+
+    const result = await api().getConfigs();
+
+    expect(result.data[0]?.company?.name).toBe('GitHub');
+    expect(result.data[0]?.company?.docs_url).toBe('https://docs.github.com');
+  });
+
   it('should GET /credentials/capabilities for getCapabilities()', async () => {
     const capabilities = { slack: ['post_message'] };
     mockJsonResponse(capabilities);
@@ -329,6 +387,28 @@ describe('CredentialsAPI', () => {
     const result = await api().checkRequirements(payload);
 
     expect(result.data).toEqual(response);
+    expect(JSON.parse((mockFetch.mock.calls[0] as [string, RequestInit])[1].body as string)).toEqual(payload);
+  });
+
+  it('should POST company seed and auth method in checkRequirements()', async () => {
+    const payload = {
+      credentials: [
+        {
+          slug: 'acme',
+          provider: { name: 'Acme CRM', website: 'acme.com' },
+          auth: {
+            kind: AuthMethodAPIKey,
+            in: AuthMethodAPIKeyInHeader,
+            param_name: 'X-Acme-Key',
+          },
+          secrets: ['ACME_API_KEY'],
+        },
+      ],
+    };
+    mockJsonResponse({ satisfied: true, errors: [] });
+
+    await api().checkRequirements(payload);
+
     expect(JSON.parse((mockFetch.mock.calls[0] as [string, RequestInit])[1].body as string)).toEqual(payload);
   });
 });
