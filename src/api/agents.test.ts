@@ -2466,7 +2466,8 @@ describe('AgentsAPI (template CRUD)', () => {
 
     expect(result.data).toEqual(tools);
     const [url, init] = mockFetch.mock.calls[0] as [string, RequestInit];
-    expect(url).toContain('/agents/builtin-tools');
+    expect(url).toMatch(/\/agents\/builtin-tools(?:\?|$)/);
+    expect(url).not.toContain('/agents/internal-tools');
     expect(init.method).toBe('GET');
   });
 
