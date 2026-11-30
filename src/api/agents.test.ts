@@ -2458,7 +2458,7 @@ describe('AgentsAPI (template CRUD)', () => {
     return new AgentsAPI(http, new FilesAPI(http));
   };
 
-  it('should GET /agents/internal-tools for getInternalTools()', async () => {
+  it('should GET /agents/builtin-tools for getInternalTools()', async () => {
     const tools = [{ name: 'search', description: 'Search the web' }];
     mockJsonResponse(tools);
 
@@ -2466,7 +2466,7 @@ describe('AgentsAPI (template CRUD)', () => {
 
     expect(result.data).toEqual(tools);
     const [url, init] = mockFetch.mock.calls[0] as [string, RequestInit];
-    expect(url).toContain('/agents/internal-tools');
+    expect(url).toContain('/agents/builtin-tools');
     expect(init.method).toBe('GET');
   });
 
