@@ -646,7 +646,7 @@ export class AgentsAPI {
    * Get internal tools for the agent
    */
   async getInternalTools(): Promise<Response<InternalToolDefinition[]>> {
-    return this.http.request<InternalToolDefinition[]>('get', '/agents/internal-tools');
+    return this.http.request<InternalToolDefinition[]>('get', '/agents/builtin-tools');
   }
 
   /**
