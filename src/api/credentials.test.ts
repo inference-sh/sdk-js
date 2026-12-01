@@ -165,6 +165,30 @@ describe('CredentialsAPI', () => {
     expect(JSON.parse((mockFetch.mock.calls[0] as [string, RequestInit])[1].body as string)).toEqual(payload);
   });
 
+  it('should forward vault_id and hosts on connect() for vault-bound logins', async () => {
+    const payload = {
+      provider: 'slack',
+      vault_id: 'vault_slack_login',
+      hosts: {
+        hosts: ['slack.com', '.slack.com'],
+        sign: { bot_signing: ['hooks.slack.com'] },
+        bot: ['slack.com'],
+      },
+    };
+    const response = {
+      connect_url: 'https://slack.com/oauth/v2/authorize',
+      scopes: ['chat:write', 'channels:read'],
+      state: 'state-1',
+    };
+    mockJsonResponse(response);
+
+    const result = await api().connect(payload);
+
+    expect(result.data).toEqual(response);
+    expect(result.data?.scopes).toEqual(['chat:write', 'channels:read']);
+    expect(JSON.parse((mockFetch.mock.calls[0] as [string, RequestInit])[1].body as string)).toEqual(payload);
+  });
+
   it('should deserialize grant and app_credential_id on get()', async () => {
     const credential = {
       id: 'cred-1',
@@ -191,6 +215,35 @@ describe('CredentialsAPI', () => {
     expect(url).toContain('/credentials/slack');
     expect(url).not.toContain('/integrations/');
     expect(init.method).toBe('GET');
+  });
+
+  it('should deserialize scopes_unconfirmed and nested hosts on get()', async () => {
+    const credential = {
+      id: 'cred-2',
+      user_id: 'user-1',
+      team_id: 'team-1',
+      visibility: 'private',
+      provider: 'acme',
+      type: 'oauth',
+      grant: CredentialGrantToken,
+      scope: CredentialScopeTeam,
+      status: 'connected',
+      display_name: 'Acme',
+      scopes: ['read', 'write'],
+      scopes_unconfirmed: true,
+      is_primary: false,
+      hosts: {
+        hosts: ['api.acme.com'],
+        sign: { key_a: ['signed.acme.com'] },
+      },
+    };
+    mockJsonResponse(credential);
+
+    const result = await api().get('acme');
+
+    expect(result.data?.scopes_unconfirmed).toBe(true);
+    expect(result.data?.hosts?.hosts).toEqual(['api.acme.com']);
+    expect(result.data?.hosts?.sign?.key_a).toEqual(['signed.acme.com']);
   });
 
   it('should DELETE /credentials/{provider} for disconnect()', async () => {
@@ -250,6 +303,28 @@ describe('CredentialsAPI', () => {
     const result = await api().getConfigs();
 
     expect(result.data[0]?.auth_provider_id).toBe('asch_cfg_1');
+  });
+
+  it('should deserialize personal_app on getConfigs() catalog entries', async () => {
+    const configs = [
+      {
+        slug: 'github',
+        provider: 'github',
+        type: 'oauth',
+        name: 'GitHub',
+        short_name: 'GitHub',
+        description: 'GitHub',
+        allows_byok: false,
+        available: true,
+        has_managed: true,
+        personal_app: true,
+      },
+    ];
+    mockJsonResponse(configs);
+
+    const result = await api().getConfigs();
+
+    expect(result.data[0]?.personal_app).toBe(true);
   });
 
   it('should GET /credentials/capabilities for getCapabilities()', async () => {
