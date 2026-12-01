@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.46.0] - 2026-12-01
+
+Types from go/models v0.8.218 (api dev 2f51ac390, api-v1658).
+
+### Added
+- `CredentialHosts`: where a credential's keys are bound; `CredentialConnectRequest.hosts` and `CredentialDTO.hosts`.
+- `CredentialConnectRequest.vault_id`: a vault the new login joins.
+- `CredentialConnectResponse.scopes`: the scopes the connect URL asks consent for.
+- `CredentialDTO.scopes_unconfirmed`: the provider did not say which scopes it granted.
+- `CredentialConfigDTO.personal_app`: a member can hold their own app for the provider.
+- `ErrorCodeStaffViewAvailable` (`staff_view_available`, 403) and `StaffViewAvailableMeta`.
+
+### Removed
+- No types removed.
+
+### Changed
+- `agents.getInternalTools` calls `GET /agents/builtin-tools`.
+- Dev dependencies: prettier 3.10.1, @typescript-eslint/parser 8.74.0, @types/node 26.6.11.
+- More tests.
+
+## [0.45.0] - 2026-11-28
+
+### Added
+- Types from go/models v0.8.215 (INF-1404 step 2, INF-1417): `deny_options`, `SecretSendDTO.declared_by_app` and `subject`, `approvals:read`.
+
 ## [0.44.1] - 2026-11-27
 
 ### Fixed

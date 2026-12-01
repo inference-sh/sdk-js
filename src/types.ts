@@ -1057,12 +1057,30 @@ export interface CredentialConnectRequest {
    * caller has several and none is the default.
    */
   app_credential_id?: string;
+  /**
+   * Hosts are where the login this connect creates sends its keys
+   * (CredentialHosts), checked by the auth provider's host rules.
+   * Omitted: its auth provider's. A reconnect keeps the login's hosts:
+   * PUT /credentials/{provider}/hosts changes them.
+   */
+  hosts?: CredentialHosts;
+  /**
+   * VaultID is a vault the login this connect makes joins, as that
+   * vault's login for the provider: a login of the provider the vault
+   * held leaves it (and stays in the workspace). The caller must be able
+   * to change the vault's members (POST /vaults/{id}/credentials),
+   * checked before the provider is reached and again as an OAuth connect
+   * completes. The login is still the workspace's and joins the default
+   * vault as any login does; it becomes the provider's default only when
+   * the workspace has none. Empty: no vault beyond the default.
+   */
+  vault_id?: string;
 }
 /**
  * CredentialCompleteOAuthRequest is what the provider's redirect delivered:
  * the code and state, the PKCE verifier the client kept, and every other
  * query param the callback carried (QuickBooks' realmId, Shopify's shop),
- * which a scheme reads as {{callback.*}}.
+ * which an auth method reads as {{callback.*}}.
  */
 export interface CredentialCompleteOAuthRequest {
   provider: string;
@@ -1082,6 +1100,11 @@ export interface CredentialConnectResponse {
    * app's callback completes only a flow its browser started.
    */
   connect_url?: string;
+  /**
+   * Scopes are the scopes AuthURL asks the person to consent to, for the
+   * client to show before sending them there.
+   */
+  scopes?: string[];
   state?: string;
   code_verifier?: string;
   instructions?: string;
@@ -1951,11 +1974,11 @@ export interface CredentialRequirement {
    */
   mode?: SandboxCredentialMode;
   /**
-   * The rest describe the platform api_key scheme a platform app's deploy
-   * catalogues for the slug: set on the scheme it creates, and filled into
+   * The rest describe the platform api_key provider a platform app's deploy
+   * catalogues for the slug: set on the provider it creates, and filled into
    * an existing one only where that is still empty (an admin's edit
    * stands). Any other deploy ignores them.
-   * DisplayName is the scheme's name ("Claude Code"); at most
+   * DisplayName is the provider's name ("Claude Code"); at most
    * MaxCredentialDisplayName characters.
    */
   display_name?: string;
@@ -1969,7 +1992,7 @@ export interface CredentialRequirement {
    */
   instructions?: string;
   /**
-   * DocsURL is the scheme's documentation link.
+   * DocsURL is the provider's documentation link.
    */
   docs_url?: string;
   /**
@@ -1980,7 +2003,7 @@ export interface CredentialRequirement {
   expires_after_days?: number /* int */;
 }
 /**
- * CompanySeed is a provider (the company behind a credential) as an app
+ * CompanySeed is a company (the one behind a credential) as an app
  * declares it: enough to create its catalog row when none exists.
  */
 export interface CompanySeed {
@@ -3237,6 +3260,11 @@ export interface CredentialDTO extends BaseModelDTO, PermissionModelDTO {
   account_name?: string;
   scopes: StringSlice;
   /**
+   * ScopesUnconfirmed: Scopes are the ones asked for; the provider did
+   * not say which it granted (Credential.ScopesUnconfirmed).
+   */
+  scopes_unconfirmed?: boolean;
+  /**
    * AllowedScopes, on an OAuth app row (grant credentials), is every
    * scope a login through it may request; absent when any scope may be
    * (a team's own client by default). Never set on a login.
@@ -3248,12 +3276,46 @@ export interface CredentialDTO extends BaseModelDTO, PermissionModelDTO {
   is_primary: boolean;
   error_message?: string;
   /**
+   * Hosts are where the credential's keys go (CredentialHosts): copied
+   * from its auth provider when it was created, its owner's to change
+   * (PUT /credentials/{provider}/hosts). Absent on an OAuth app.
+   */
+  hosts?: CredentialHosts;
+  /**
    * Secrets are the secret rows linked to the credential (a key's values),
    * by row and key, never by value. Filled on the vault's api_key configs,
    * on a config's app when it is the caller's workspace's own (which of
    * its keys are set) and on the admin provider tree.
    */
   secrets?: CredentialSecretRef[];
+}
+/**
+ * CredentialHosts are where a credential's keys go: the host fields of its
+ * auth provider's method (shared.AuthMethod Hosts, Sign[].Hosts,
+ * Bot.Hosts), copied from the auth provider when the credential is created
+ * and its owner's to change after. Only these are read when the
+ * credential's keys are bound; how each key is placed (in, param_name,
+ * value_prefix, in_body, jwt, sign, transport) stays the auth provider's.
+ * Each entry is a host as an auth method's hosts take one: exact, with its
+ * port when not the default, or beginning with a dot for every host under
+ * a domain (models.ValidBoundHost). No host: the key is bound nowhere.
+ */
+export interface CredentialHosts {
+  /**
+   * Hosts are where every key the method binds goes (AuthMethod.Hosts):
+   * a pasted key's fields, a minted token, an access token. A signing
+   * pair with hosts of its own and the bot token go to theirs.
+   */
+  hosts: string[];
+  /**
+   * Sign are the hosts a signing pair signs toward, by the pair's key_id
+   * (AuthMethodSign.Hosts); a pair not named here signs toward Hosts.
+   */
+  sign?: { [key: string]: string[]};
+  /**
+   * Bot are the hosts the login's bot token goes to (AuthMethodBot.Hosts).
+   */
+  bot?: string[];
 }
 /**
  * OAuthAppDTO is one OAuth app a provider's logins can go through
@@ -3288,7 +3350,7 @@ export interface CredentialSecretRef {
 }
 /**
  * CompanySummary is the company a credential slug belongs to: the
- * providers row's identity, for grouping and display.
+ * companies row's identity, for grouping and display.
  */
 export interface CompanySummary {
   slug: string;
@@ -3322,7 +3384,7 @@ export interface CredentialConfigDTO {
   how_it_works?: string[];
   /**
    * Instructions tell a person how to get what this credential asks for
-   * (markdown, links allowed): the auth scheme's.
+   * (markdown, links allowed): the auth provider's.
    */
   instructions?: string;
   docs_url?: string;
@@ -3356,6 +3418,13 @@ export interface CredentialConfigDTO {
    * asks which is meant (CredentialAppRequest.Scope). Empty: the team's.
    */
   own_app_scope?: CredentialScope;
+  /**
+   * PersonalApp: a member can hold an app of their own for this provider
+   * (CredentialAppRequest.Scope "user"), which only the logins they
+   * connect through it use. False where the provider's apps deliver
+   * events to the workspace.
+   */
+  personal_app?: boolean;
   /**
    * AppNoun is what that app is called ("GitHub App") when it is not an
    * OAuth sign-in app: its logins connect something other than a person
@@ -3439,7 +3508,7 @@ export interface SecretFieldConfig {
    */
   plain?: boolean;
   /**
-   * Pattern is the scheme field's pattern (shared.SecretField.Pattern).
+   * Pattern is the method field's pattern (shared.SecretField.Pattern).
    */
   pattern?: string;
 }
@@ -4183,6 +4252,7 @@ export type ErrorCode =
   | "requirements_not_met"
   | "team_role_required"
   | "in_other_workspace"
+  | "staff_view_available"
   | "visibility_not_allowed"
   | "blocked_by_usage_policy"
   | "last_owner"
@@ -4282,6 +4352,15 @@ export const ErrorCodeTeamRoleRequired: ErrorCode = "team_role_required";
  * the caller belongs to and could open there (InOtherWorkspaceMeta).
  */
 export const ErrorCodeInOtherWorkspace: ErrorCode = "in_other_workspace";
+/**
+ * ErrorCodeStaffViewAvailable (403): a platform admin read a row of a
+ * team they are not in, without the platform power that would have let
+ * them (it timed out, or was dropped to open user content). Anyone else
+ * gets the not found. The client offers to view as the team
+ * (StaffViewAvailableMeta): a recorded reason and the impersonation
+ * grant, then the request again.
+ */
+export const ErrorCodeStaffViewAvailable: ErrorCode = "staff_view_available";
 /**
  * ErrorCodeVisibilityNotAllowed (400): the resource cannot take the
  * visibility asked for (models.VisibilityDeclarer): a task, a flow run
@@ -4519,6 +4598,13 @@ export interface TeamRoleRequiredMeta {
  * workspace to switch to.
  */
 export interface InOtherWorkspaceMeta {
+  team_id: string;
+}
+/**
+ * StaffViewAvailableMeta is the meta of a staff_view_available error: the
+ * team that owns the row, to view as.
+ */
+export interface StaffViewAvailableMeta {
   team_id: string;
 }
 /**
@@ -6199,7 +6285,7 @@ export interface SetupAction {
    */
   provider_website?: string;
   /**
-   * Instructions tell a person how to get what the provider's scheme
+   * Instructions tell a person how to get what the provider
    * asks for (markdown, links allowed).
    */
   instructions?: string;
@@ -7971,7 +8057,7 @@ export const GPUTypeApple: GPUType = "apple";
 /**
  * AuthMethodKind is how a provider authenticates: the kinds of an OpenAPI
  * Security Scheme Object (oauth2, apiKey, http), named the same so a
- * vendor's spec maps onto a scheme without translation.
+ * vendor's spec maps onto a method without translation.
  */
 export type AuthMethodKind = "oauth2" | "api_key" | "http" | "oauth2_authorization_code";
 /**
@@ -7995,7 +8081,7 @@ export const AuthMethodHTTP: AuthMethodKind = "http";
  */
 export const AuthMethodOAuth2AuthorizationCode = AuthMethodOAuth2;
 /**
- * AuthMethodFlow is the OAuth 2.0 grant an oauth2 scheme uses.
+ * AuthMethodFlow is the OAuth 2.0 grant an oauth2 method uses.
  */
 export type AuthMethodFlow = "authorization_code" | "client_credentials";
 /**
@@ -8010,7 +8096,7 @@ export const AuthMethodFlowAuthorizationCode: AuthMethodFlow = "authorization_co
  */
 export const AuthMethodFlowClientCredentials: AuthMethodFlow = "client_credentials";
 /**
- * AuthMethodAPIKeyIn is where an api_key scheme's key travels.
+ * AuthMethodAPIKeyIn is where an api_key method's key travels.
  */
 export type AuthMethodAPIKeyIn = "header" | "query";
 export const AuthMethodAPIKeyInHeader: AuthMethodAPIKeyIn = "header";
@@ -8026,14 +8112,14 @@ export type AuthMethodTransport = "h2";
  */
 export const AuthMethodTransportH2: AuthMethodTransport = "h2";
 /**
- * AuthMethodHTTPScheme is the Authorization scheme of an http scheme.
+ * AuthMethodHTTPScheme is the Authorization scheme of an http method.
  */
 export type AuthMethodHTTPScheme = "bearer" | "basic";
 export const AuthMethodHTTPBearer: AuthMethodHTTPScheme = "bearer";
 export const AuthMethodHTTPBasic: AuthMethodHTTPScheme = "basic";
 /**
  * SecretField is one value a person pastes to connect an api_key or http
- * scheme: its vault key and how the form asks for it. Several fields make
+ * method: its vault key and how the form asks for it. Several fields make
  * a multi-secret provider (Kling's access and secret key).
  */
 export interface SecretField {
@@ -8058,8 +8144,8 @@ export interface SecretField {
   pattern?: string;
 }
 /**
- * AuthMethodSign is one key pair a scheme signs requests with
- * (AuthMethod.Sign), and how: which of the scheme's fields is the access
+ * AuthMethodSign is one key pair a method signs requests with
+ * (AuthMethod.Sign), and how: which of the method's fields is the access
  * key id (sent in the clear, in the request's Authorization) and which
  * the secret key, the hosts the pair signs toward, and the signature
  * itself as data. Preset names a vendor's parameter set (SignPresets); a
@@ -8088,7 +8174,7 @@ export interface AuthMethodSign {
   service?: string;
   /**
    * Hosts are the hosts this pair signs toward, each exact; empty is
-   * the scheme's Hosts. One of the two is required.
+   * the method's Hosts. One of the two is required.
    */
   hosts?: string[];
   /**
@@ -8120,7 +8206,7 @@ export type AuthMethodJWTAlg = "HS256";
  */
 export const AuthMethodJWTHS256: AuthMethodJWTAlg = "HS256";
 /**
- * AuthMethodJWT is the token a scheme's key is made as (AuthMethod.JWT): a
+ * AuthMethodJWT is the token a method's key is made as (AuthMethod.JWT): a
  * JWT with the header {"alg": Alg, "typ": "JWT"} and the claims iss
  * (Issuer's value, when named), exp (now + TTL), nbf (now - NotBefore,
  * when set) and Claims, signed with Secret's value.
@@ -8429,7 +8515,7 @@ export interface AuthMethod {
    * a top-level domain or a registry's suffix such as ".co.uk", and may
    * be a company's shared domain such as ".googleapis.com", a broad
    * destination; models.ValidHostSuffix): the key a person
-   * pastes, or an oauth2 scheme's access token. A scheme with hosts
+   * pastes, or an oauth2 method's access token. A method with hosts
    * binds its secrets: a run behind the egress gateway holds a
    * placeholder for each, and the gateway puts the value in only on the
    * way to these hosts (authmethod.HostBinder). Empty: the secrets are
@@ -8457,7 +8543,7 @@ export interface AuthMethod {
   jwt?: AuthMethodJWT;
   /**
    * Transport says the provider's API is spoken over HTTP/2
-   * (AuthMethodTransportH2: gRPC), so a run given one of the scheme's
+   * (AuthMethodTransportH2: gRPC), so a run given one of the method's
    * bound secrets goes only to an engine whose egress gateway speaks it
    * (egress_h2). Empty: HTTP/1.1 serves, and any gateway does. It needs
    * Hosts, as InBody does.
@@ -8548,7 +8634,7 @@ export interface AuthMethod {
   authorization_response_iss_parameter_supported?: boolean;
   /**
    * Callback is the name of the redirect URI the app was registered with
-   * (<app>/settings/secrets/oauth/<callback>). Empty = the slug. Schemes
+   * (<app>/settings/secrets/oauth/<callback>). Empty = the slug. Methods
    * whose clients are registered once for many slugs share one (an MCP
    * server's dynamically registered client and the Client ID Metadata
    * Document name the "mcp" callback); the flow's provider then comes
