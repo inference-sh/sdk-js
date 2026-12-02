@@ -1838,6 +1838,38 @@ describe('Agent.sendMessage (ad-hoc config)', () => {
     expect(body.input.text).toBe('hello');
   });
 
+  it('should include vault on ad-hoc agent_config runs', async () => {
+    const http = new HttpClient({
+      apiKey: 'test-key',
+      stream: false,
+      pollIntervalMs: 20,
+    });
+    const vaulted = new AgentsAPI(http, new FilesAPI(http)).create({
+      core_app: { ref: 'openrouter/claude@latest' },
+      system_prompt: 'You are helpful',
+      name: 'adhoc-bot',
+      vault: 'team-secrets',
+    });
+
+    mockJsonResponse({
+      user_message: makeMessage({ id: 'user-1', role: 'user' }),
+      assistant_message: makeMessage(),
+    });
+    mockJsonResponse({ status: ChatStatusBusy });
+    mockJsonResponse({ id: 'chat-1', status: ChatStatusBusy, active_run: workingRun, chat_messages: [] });
+    mockJsonResponse({ status: ChatStatusIdle });
+    mockJsonResponse({ id: 'chat-1', status: ChatStatusIdle, chat_messages: [] });
+
+    await vaulted.sendMessage('hello', { stream: false });
+
+    const runCall = mockFetch.mock.calls.find(([url]) =>
+      String(url).includes('/agents/run')
+    ) as [string, RequestInit];
+    const body = JSON.parse(String(runCall[1].body));
+
+    expect((body.agent_config as { vault?: string }).vault).toBe('team-secrets');
+  });
+
   it('should include permissions on ad-hoc agent_config runs', async () => {
     const http = new HttpClient({
       apiKey: 'test-key',

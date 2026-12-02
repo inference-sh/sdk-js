@@ -128,6 +128,15 @@ describe('write methods send only the fields given', () => {
 
     jest.clearAllMocks();
     mockJsonResponse({ id: 'agent-1' });
+    await agents.update('agent-1', { version: { vault: 'team-secrets' } });
+    expect(sent()).toEqual({
+      url: expect.stringContaining('/agents/agent-1'),
+      method: 'POST',
+      body: { version: { vault: 'team-secrets' } },
+    });
+
+    jest.clearAllMocks();
+    mockJsonResponse({ id: 'agent-1' });
     await agents.updateVisibility('agent-1', 'public');
     expect(sent()).toEqual({
       url: expect.stringContaining('/agents/agent-1/visibility'),
