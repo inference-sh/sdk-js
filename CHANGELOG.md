@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `ErrorCodePaymentDeclined` (`payment_declined`, 400): the cardholder's bank declined a saved-card charge; the message carries the bank's reason (api-v1670).
+- Agent config and version `vault`: the agent's vault, by id or name.
+
 ## [0.46.0] - 2026-12-01
 
 Types from go/models v0.8.218 (api dev 2f51ac390, api-v1658).

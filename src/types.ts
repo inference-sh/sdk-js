@@ -354,6 +354,12 @@ export interface AgentVersionDTO extends BaseModelDTO, PermissionModelDTO {
    */
   api_scopes?: Scope[];
   /**
+   * Vault is the id of the agent's vault: a run of it by a member of the
+   * agent's team takes its logins and secrets from this vault alone (a
+   * provider it lacks is missing). Absent: none, the runner's own.
+   */
+  vault?: string;
+  /**
    * VisitorReads is the scope groups of the team's resources (knowledge,
    * files, artifacts, remotes) a visitor of an embed of this version can
    * have it read by id, beyond what it configures by name. Set when the
@@ -425,6 +431,13 @@ export interface AgentConfigInput {
    * does not hold.
    */
   api_scopes?: Scope[];
+  /**
+   * Vault names the agent's vault, by id or by name (stored as the id):
+   * a run of it by a member of the agent's team takes its logins and
+   * secrets from this vault alone, never the runner's own. A vault
+   * of the agent's team the writer can read. Empty: none.
+   */
+  vault?: string;
 }
 /**
  * CoreAppConfigInput is the API input shape for core app configuration.
@@ -4283,6 +4296,7 @@ export type ErrorCode =
   | "purchase_required"
   | "payment_required"
   | "payment_method_required"
+  | "payment_declined"
   | "form_closed"
   | "already_submitted"
   | "notifications_disabled"
@@ -4501,6 +4515,12 @@ export const ErrorCodePaymentRequired: ErrorCode = "payment_required";
  * PaymentMethodRequiredMeta; clients send the user to BillingPage.
  */
 export const ErrorCodePaymentMethodRequired: ErrorCode = "payment_method_required";
+/**
+ * ErrorCodePaymentDeclined (400): the cardholder's bank declined a
+ * charge of a saved card; the message is its reason. Not a 402: the
+ * caller is not asked to pay first.
+ */
+export const ErrorCodePaymentDeclined: ErrorCode = "payment_declined";
 /**
  * Form submissions (409): the form is not open, or its submit policy
  * already holds the caller's submission.
