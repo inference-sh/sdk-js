@@ -1,5 +1,6 @@
 import { HttpClient, createHttpClient, type FailedRequest } from './client.js';
 import { InferenceError, RequirementsNotMetException } from './errors.js';
+import { ErrorCodeStaffViewAvailable, type StaffViewAvailableMeta } from '../types.js';
 import { EventSource } from 'eventsource';
 
 jest.mock('eventsource');
@@ -643,6 +644,41 @@ describe('HttpClient', () => {
         expect(parsed.meta.resource).toBe('seats');
         expect(parsed.meta.upgrade_available).toBe(true);
         expect(parsed.meta.addon_plan_name).toBe('Extra Seats');
+      }
+    });
+
+    it('should preserve staff_view_available code and meta in responseBody for admin impersonation UIs (v0.46.0)', async () => {
+      const staffViewBody = {
+        type: 'about:blank',
+        title: 'Staff view available',
+        detail: 'View this credential as the owning team',
+        code: ErrorCodeStaffViewAvailable,
+        meta: { team_id: 'team_credential_owner' } satisfies StaffViewAvailableMeta,
+      };
+      const responseText = JSON.stringify(staffViewBody);
+      mockFetch.mockResolvedValueOnce({
+        ok: false,
+        status: 403,
+        text: () => Promise.resolve(responseText),
+      });
+
+      try {
+        await client().request('get', '/credentials/slack');
+        fail('Expected InferenceError');
+      } catch (error) {
+        expect(error).toMatchObject({
+          name: 'InferenceError',
+          statusCode: 403,
+          message: expect.stringContaining('View this credential as the owning team'),
+          responseBody: responseText,
+        });
+
+        const parsed = JSON.parse((error as InferenceError).responseBody!) as {
+          code: string;
+          meta: StaffViewAvailableMeta;
+        };
+        expect(parsed.code).toBe(ErrorCodeStaffViewAvailable);
+        expect(parsed.meta.team_id).toBe('team_credential_owner');
       }
     });
 
