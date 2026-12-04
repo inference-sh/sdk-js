@@ -1,5 +1,6 @@
 import { HttpClient, createHttpClient, type FailedRequest } from './client.js';
 import { InferenceError, RequirementsNotMetException } from './errors.js';
+import { ErrorCodePaymentDeclined, ErrorCodePaymentMethodRequired } from '../types.js';
 import { EventSource } from 'eventsource';
 
 jest.mock('eventsource');
@@ -643,6 +644,37 @@ describe('HttpClient', () => {
         expect(parsed.meta.resource).toBe('seats');
         expect(parsed.meta.upgrade_available).toBe(true);
         expect(parsed.meta.addon_plan_name).toBe('Extra Seats');
+      }
+    });
+
+    it('should preserve payment_declined error code in responseBody for billing UIs (v0.47.0)', async () => {
+      const paymentDeclinedBody = {
+        type: 'about:blank',
+        title: 'Payment declined',
+        detail: 'Your card was declined by the issuer',
+        code: ErrorCodePaymentDeclined,
+      };
+      const responseText = JSON.stringify(paymentDeclinedBody);
+      mockFetch.mockResolvedValueOnce({
+        ok: false,
+        status: 400,
+        text: () => Promise.resolve(responseText),
+      });
+
+      try {
+        await client().request('post', '/billing/charges');
+        fail('Expected InferenceError');
+      } catch (error) {
+        expect(error).toMatchObject({
+          name: 'InferenceError',
+          statusCode: 400,
+          message: expect.stringContaining('Your card was declined by the issuer'),
+          responseBody: responseText,
+        });
+
+        const parsed = JSON.parse((error as InferenceError).responseBody!) as { code: string };
+        expect(parsed.code).toBe(ErrorCodePaymentDeclined);
+        expect(parsed.code).not.toBe(ErrorCodePaymentMethodRequired);
       }
     });
 
