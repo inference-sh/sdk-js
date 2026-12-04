@@ -439,6 +439,24 @@ class InternalToolsBuilder {
     return this;
   }
 
+  /**
+   * Enable the wait tool (pause a run until a deadline or external signal).
+   * Opt-in; not included in all().
+   */
+  wait(enabled = true): this {
+    this.config.wait = enabled;
+    return this;
+  }
+
+  /**
+   * Enable credentials_search and credentials_ask (opt-in). The agent can see
+   * which logins the person running it has and prompt them to connect a provider.
+   */
+  credentials(enabled = true): this {
+    this.config.credentials = enabled;
+    return this;
+  }
+
   /** Enable all internal tools */
   all(): this {
     this.config.plan = true;

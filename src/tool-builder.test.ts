@@ -588,6 +588,28 @@ describe('InternalToolsBuilder (internalTools)', () => {
     expect(config.skills).toBeUndefined();
     expect(config.meta).toBeUndefined();
     expect(config.remote).toBeUndefined();
+    expect(config.wait).toBeUndefined();
+    expect(config.credentials).toBeUndefined();
+  });
+
+  it('enables wait tool (opt-in)', () => {
+    const config = internalTools().wait().build();
+    expect(config).toEqual({ wait: true });
+  });
+
+  it('allows explicit disable of wait tool', () => {
+    const config = internalTools().wait(false).build();
+    expect(config).toEqual({ wait: false });
+  });
+
+  it('enables credentials tools (opt-in)', () => {
+    const config = internalTools().credentials().build();
+    expect(config).toEqual({ credentials: true });
+  });
+
+  it('allows explicit disable of credentials tools', () => {
+    const config = internalTools().credentials(false).build();
+    expect(config).toEqual({ credentials: false });
   });
 
   it('does not clear opt-in categories when using none()', () => {
