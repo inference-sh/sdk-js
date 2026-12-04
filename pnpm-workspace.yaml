@@ -14,6 +14,9 @@ overrides:
   'body-parser@>=2.0.0 <2.4.0': ^2.4.0
   'qs@>=6.7.0 <6.16.1': ^6.16.1
   # glob 9-14.0.1 and minimatch <11.0.1 have no backports; jest/rimraf only use the
-  # named glob()/minimatch() exports, which the new majors keep.
-  'glob@>=9.0.0 <14.0.2': ^14.0.2
-  'minimatch@<11.0.1': ^11.0.3
+  # named glob()/minimatch() exports, which the new majors keep. Floors raised for
+  # glob <=14.0.5 (CVE-2026-137196) and minimatch <=11.0.7 (CVE-2026-140006/-140007/-140008).
+  'glob@>=9.0.0 <14.0.6': ^14.0.6
+  'minimatch@<11.0.8': ^11.0.8
+  # cross-spawn 7.0.6: CVE-2026-137199 (command injection on Windows), fixed in 7.1.0.
+  cross-spawn: '>=7.1.0 <8'
