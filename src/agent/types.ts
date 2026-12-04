@@ -65,7 +65,7 @@ export interface AgentClient {
  * @example
  * ```ts
  * const config: AdHocAgentConfig = {
- *   core_app: { ref: 'openrouter/claude-sonnet-4@abc123' },
+ *   core_app: { ref: 'anthropic/claude-sonnet-5-5@abc123' },
  *   system_prompt: 'You are a helpful assistant.',
  *   skills: [
  *     {

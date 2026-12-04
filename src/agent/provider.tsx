@@ -46,7 +46,7 @@ function mergeHandlers(
  *   return (
  *     <AgentChatProvider
  *       client={client}
- *       agentConfig={{ core_app: { ref: 'openrouter/claude-sonnet-4@abc123' } }}
+ *       agentConfig={{ core_app: { ref: 'anthropic/claude-sonnet-5-5@abc123' } }}
  *     >
  *       <MyChatUI />
  *     </AgentChatProvider>

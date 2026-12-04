@@ -462,7 +462,7 @@ import { inference, lifecycleHook, HookEventTurnStart, HookEventToolCall } from 
 const client = inference({ apiKey: 'your-api-key' });
 
 const agent = client.agents.create({
-  core_app: { ref: 'openrouter/claude-sonnet-4@abc' },
+  core_app: { ref: 'anthropic/claude-sonnet-5-5@abc' },
   hooks: [
     lifecycleHook(HookEventTurnStart)
       .webhook('https://example.com/on-turn')
