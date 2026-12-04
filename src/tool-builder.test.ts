@@ -612,6 +612,23 @@ describe('InternalToolsBuilder (internalTools)', () => {
     expect(config).toEqual({ credentials: false });
   });
 
+  it('chains wait and credentials opt-ins', () => {
+    const config = internalTools().wait().credentials().build();
+    expect(config).toEqual({ wait: true, credentials: true });
+  });
+
+  it('does not clear wait or credentials when using none()', () => {
+    const config = internalTools().wait().credentials(false).none().build();
+    expect(config).toEqual({
+      plan: false,
+      memory: false,
+      widget: false,
+      finish: false,
+      wait: true,
+      credentials: false,
+    });
+  });
+
   it('does not clear opt-in categories when using none()', () => {
     const config = internalTools().knowledge().agent().none().build();
     expect(config).toEqual({
