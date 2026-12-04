@@ -1,6 +1,8 @@
 import { HttpClient } from '../http/client.js';
 import { CredentialsAPI } from './credentials.js';
 import {
+  AuthMethodFlowAuthorizationCode,
+  AuthMethodOAuth2,
   CredentialGrantCredentials,
   CredentialGrantToken,
   CredentialProviderGoogleSA,
@@ -330,5 +332,30 @@ describe('CredentialsAPI', () => {
 
     expect(result.data).toEqual(response);
     expect(JSON.parse((mockFetch.mock.calls[0] as [string, RequestInit])[1].body as string)).toEqual(payload);
+  });
+
+  it('should forward auth.token_params on credential requirement seeds for checkRequirements()', async () => {
+    const payload = {
+      credentials: [
+        {
+          slug: 'basecamp',
+          provider: { name: 'Basecamp', website: 'basecamp.com' },
+          auth: {
+            kind: AuthMethodOAuth2,
+            flow: AuthMethodFlowAuthorizationCode,
+            token_params: {
+              authorization_code: { type: 'web_server' },
+              refresh_token: { type: 'refresh' },
+            },
+          },
+        },
+      ],
+    };
+    mockJsonResponse({ satisfied: true, errors: [] });
+
+    await api().checkRequirements(payload);
+
+    const [, init] = mockFetch.mock.calls[0] as [string, RequestInit];
+    expect(JSON.parse(init.body as string)).toEqual(payload);
   });
 });
