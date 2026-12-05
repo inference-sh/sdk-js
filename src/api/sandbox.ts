@@ -1,7 +1,7 @@
 import { HttpClient } from '../http/client.js';
 import { InferenceError } from '../http/errors.js';
-import type { CreateSandboxRequest, CursorListRequest, Filter, SandboxDTO, SandboxStatus } from '../types.js';
-import { FilesAPI } from './files.js';
+import type { CreateSandboxRequest, CursorListRequest, SandboxDTO, SandboxStatus } from '../types.js';
+import { base64ToBytes, FilesAPI } from './files.js';
 import {
   EXEC_RUN_FINISHED,
   SandboxesAPI,
@@ -140,10 +140,10 @@ function wrap(err: unknown, what: string): SandboxError {
   if (err instanceof SandboxError) {
     return err;
   }
-  if (err instanceof InferenceError) {
-    return new SandboxError(`${what}: ${err.message}`, { cause: err, statusCode: err.statusCode });
-  }
-  return new SandboxError(`${what}: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
+  return new SandboxError(`${what}: ${err instanceof Error ? err.message : String(err)}`, {
+    cause: err,
+    statusCode: err instanceof InferenceError ? err.statusCode : undefined,
+  });
 }
 
 async function call<T>(what: string, fn: () => Promise<T>): Promise<T> {
@@ -187,15 +187,6 @@ function execOptions(cmd: SandboxCommand, opts: SandboxRunOptions): { command: s
   };
 }
 
-function base64Bytes(b64: string): Uint8Array {
-  const bin = atob(b64);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) {
-    out[i] = bin.charCodeAt(i);
-  }
-  return out;
-}
-
 function makeResult(run: SandboxExecRun, stdout: string, stderr: string): Result {
   const exitCode = run.status === 'exited' && typeof run.exit_code === 'number' ? run.exit_code : -1;
   const result: Result = {
@@ -220,8 +211,14 @@ class OutputDecoder {
   private readonly decoders = { stdout: new TextDecoder(), stderr: new TextDecoder() };
 
   decode(stream: 'stdout' | 'stderr', b64: string): string {
-    return this.decoders[stream].decode(base64Bytes(b64), { stream: true });
+    return this.decoders[stream].decode(base64ToBytes(b64), { stream: true });
   }
+}
+
+/** Where a read of a run's output is: its decoder and the last seq read. */
+interface OutputCursor {
+  decoder: OutputDecoder;
+  after: number;
 }
 
 /** A command running in the background: follow its output, kill it, or wait for it. */
@@ -230,8 +227,7 @@ export class Process {
   constructor(
     private readonly api: SandboxesAPI,
     /** The run's id. */
-    readonly id: string,
-    private readonly pollMs: () => number
+    readonly id: string
   ) {}
 
   /**
@@ -239,33 +235,33 @@ export class Process {
    * call reads from the start again.
    */
   async *output(): AsyncGenerator<OutputChunk, void, undefined> {
-    const decoder = new OutputDecoder();
-    let after = 0;
+    const cursor: OutputCursor = { decoder: new OutputDecoder(), after: 0 };
     for (;;) {
-      const chunks = await call('reading output', () => this.api.execOutput(this.id, after));
-      for (const c of chunks) {
-        after = Math.max(after, c.seq);
-        const text = decoder.decode(c.stream, c.data);
+      yield* this.chunks(cursor);
+      const run = await call('reading the run', () => this.api.getExec(this.id));
+      if (EXEC_RUN_FINISHED.has(run.status)) {
+        // Chunks written just before it ended may land after the empty read.
+        yield* this.chunks(cursor);
+        return;
+      }
+      await sleep(Sandbox.pollIntervalMs);
+    }
+  }
+
+  /** The output past `cursor.after`, page by page until a page comes back empty. Advances the cursor. */
+  private async *chunks(cursor: OutputCursor): AsyncGenerator<OutputChunk, void, undefined> {
+    for (;;) {
+      const page = await call('reading output', () => this.api.execOutput(this.id, cursor.after));
+      if (page.length === 0) {
+        return;
+      }
+      for (const c of page) {
+        cursor.after = Math.max(cursor.after, c.seq);
+        const text = cursor.decoder.decode(c.stream, c.data);
         if (text) {
           yield { stream: c.stream, text };
         }
       }
-      if (chunks.length > 0) {
-        continue;
-      }
-      const run = await call('reading the run', () => this.api.getExec(this.id));
-      if (EXEC_RUN_FINISHED.has(run.status)) {
-        // Chunks written just before it ended may land after the empty read.
-        const rest = await call('reading output', () => this.api.execOutput(this.id, after));
-        for (const c of rest) {
-          const text = decoder.decode(c.stream, c.data);
-          if (text) {
-            yield { stream: c.stream, text };
-          }
-        }
-        return;
-      }
-      await sleep(this.pollMs());
     }
   }
 
@@ -278,7 +274,7 @@ export class Process {
   async wait(): Promise<Result> {
     let run = await call('reading the run', () => this.api.getExec(this.id));
     while (!EXEC_RUN_FINISHED.has(run.status)) {
-      await sleep(this.pollMs());
+      await sleep(Sandbox.pollIntervalMs);
       run = await call('reading the run', () => this.api.getExec(this.id));
     }
     const { stdout, stderr } = await this.collect();
@@ -287,19 +283,11 @@ export class Process {
 
   /** Its whole kept output, page by page. */
   private async collect(): Promise<{ stdout: string; stderr: string }> {
-    const decoder = new OutputDecoder();
     const out = { stdout: '', stderr: '' };
-    let after = 0;
-    for (;;) {
-      const chunks = await call('reading output', () => this.api.execOutput(this.id, after));
-      if (chunks.length === 0) {
-        return out;
-      }
-      for (const c of chunks) {
-        after = Math.max(after, c.seq);
-        out[c.stream] += decoder.decode(c.stream, c.data);
-      }
+    for await (const c of this.chunks({ decoder: new OutputDecoder(), after: 0 })) {
+      out[c.stream] += c.text;
     }
+    return out;
   }
 }
 
@@ -396,17 +384,17 @@ export class Sandbox {
         throw wrap(err, `getting sandbox ${ref}`);
       }
     }
-    for (const field of ['name', 'remote_id']) {
+    for (const field of ['name', 'remote_id'] as const) {
       let items: SandboxDTO[];
       try {
-        items = (await api.list(listRequest([{ field, operator: 'eq', value: ref }]))).data.items ?? [];
+        items = (await api.list({ limit: 100, filters: [{ field, operator: 'eq', value: ref }] })).data.items ?? [];
       } catch (err) {
         if (field === 'remote_id') {
           break; // a list that cannot filter by remote: ref is no remote id it knows
         }
         throw wrap(err, `finding sandbox ${ref}`);
       }
-      const hits = items.filter((s) => (field === 'name' ? s.name === ref : s.remote_id === ref));
+      const hits = items.filter((s) => s[field] === ref);
       if (hits.length === 1) {
         return new Sandbox(api, hits[0]);
       }
@@ -471,8 +459,13 @@ export class Sandbox {
       return this;
     }
     const deadline = Date.now() + timeout * 1000;
+    await this.refresh();
+    return this.waitReady(timeout, deadline);
+  }
+
+  /** {@link ready}'s poll, starting from the record as last read. */
+  private async waitReady(timeout = DEFAULT_READY_TIMEOUT, deadline = Date.now() + timeout * 1000): Promise<this> {
     for (;;) {
-      await this.refresh();
       if (this.isReady()) {
         return this;
       }
@@ -487,6 +480,7 @@ export class Sandbox {
         throw new SandboxError(`sandbox ${this.name} not ready after ${timeout}s (status ${d.status})`);
       }
       await sleep(Sandbox.pollIntervalMs);
+      await this.refresh();
     }
   }
 
@@ -503,13 +497,13 @@ export class Sandbox {
   run(cmd: SandboxCommand, options?: SandboxRunOptions): Promise<Result | Process>;
   async run(cmd: SandboxCommand, options: SandboxRunOptions = {}): Promise<Result | Process> {
     const { command, options: exec } = execOptions(cmd, options);
-    const follow = (runId: string) => new Process(this.api, runId, () => Sandbox.pollIntervalMs);
+    const follow = (runId: string) => new Process(this.api, runId);
     if (options.background) {
       return follow((await this.dispatch(() => this.api.startExec(this.id, command, exec))).id);
     }
-    // The API holds the request until the command ends (up to a minute) and
+    // The API holds the request until the command ends (its default, up to a minute) and
     // answers the last MiB of each stream; past that, follow the run.
-    const waited = await this.dispatch(() => this.api.exec(this.id, command, { ...exec, waitSeconds: 60 }));
+    const waited = await this.dispatch(() => this.api.exec(this.id, command, exec));
     if (waited.done) {
       return makeResult(waited.run, waited.stdout, waited.stderr);
     }
@@ -532,9 +526,7 @@ export class Sandbox {
       }
       await sleep(Sandbox.pollIntervalMs);
       await this.refresh();
-      if (!this.isReady()) {
-        await this.ready();
-      }
+      await this.waitReady();
     }
   }
 
@@ -568,8 +560,4 @@ export class Sandbox {
       await this.stop();
     }
   }
-}
-
-function listRequest(filters: Filter[]): Partial<CursorListRequest> {
-  return { limit: 100, filters };
 }

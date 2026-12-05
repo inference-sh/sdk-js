@@ -2,6 +2,16 @@ import { HttpClient } from '../http/client.js';
 import type { Response } from '../http/response.js';
 import { PartialFile, FileDTO as File, CursorListRequest, CursorListResponse } from '../types.js';
 
+/** @internal Decodes standard base64 to bytes. */
+export function base64ToBytes(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    out[i] = bin.charCodeAt(i);
+  }
+  return out;
+}
+
 /**
  * Parse a data URI and return the media type and decoded data.
  *
@@ -29,12 +39,7 @@ function parseDataUri(uri: string): { mediaType: string; data: Uint8Array } {
     if (padding !== 4) {
       dataStr += '='.repeat(padding);
     }
-    const binaryStr = atob(dataStr);
-    const bytes = new Uint8Array(binaryStr.length);
-    for (let i = 0; i < binaryStr.length; i++) {
-      bytes[i] = binaryStr.charCodeAt(i);
-    }
-    return { mediaType, data: bytes };
+    return { mediaType, data: base64ToBytes(dataStr) };
   } else {
     // URL-encoded data
     const decoded = decodeURIComponent(dataStr);
@@ -105,12 +110,7 @@ export function resolveUpload(data: string | Blob, options: UploadFileOptions = 
     const parsed = parseDataUri(data);
     body = new Blob([parsed.data.buffer as ArrayBuffer], { type: parsed.mediaType });
   } else {
-    const binaryStr = atob(data);
-    const bytes = new Uint8Array(binaryStr.length);
-    for (let i = 0; i < binaryStr.length; i++) {
-      bytes[i] = binaryStr.charCodeAt(i);
-    }
-    body = new Blob([bytes.buffer as ArrayBuffer], { type: contentType });
+    body = new Blob([base64ToBytes(data).buffer as ArrayBuffer], { type: contentType });
   }
 
   return {
