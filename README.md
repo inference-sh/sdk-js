@@ -548,6 +548,39 @@ await agent.sendMessage(text, {
 });
 ```
 
+## Sandboxes
+
+A sandbox is a box on inference.sh engines you run commands on. `Sandbox` is the handle:
+
+```typescript
+import { Sandbox } from '@inferencesh/sdk'; // reads INFERENCE_API_KEY
+
+await using sb = await Sandbox.create({ name: 'build', vcpus: 2 }); // waits until ready; stops at the end of the scope
+
+const r = await sb.run('python3 -c "print(1+1)"');
+console.log(r.stdout, r.stderr, r.exitCode, r.ok);
+r.check(); // throws CommandError unless it exited 0
+
+await sb.files.write('/work/a.py', "print('hi')"); // string | Uint8Array | Blob
+await sb.files.readText('/work/a.py'); // read() returns bytes
+await sb.files.list('/work');
+await sb.files.delete('/work/a.py');
+
+const p = await sb.run('npm run dev', { background: true, cwd: '/work' });
+for await (const chunk of p.output()) process.stdout.write(chunk.text); // { stream, text }
+await p.kill();
+const done = await p.wait(); // Result with the whole output
+```
+
+- `sb.run(cmd, { cwd, env, timeout, stdin, background })`: a string runs through `sh -c`, an array (`['ls', '-la']`) runs as given. `timeout` is seconds. It waits for the sandbox to be ready first.
+- `Sandbox.get('build')` finds one by id, remote id or name; `Sandbox.list()` returns all of yours.
+- `sb.stop()`, `sb.start()`, `sb.delete()`, `sb.refresh()`; `sb.id`, `sb.name`, `sb.status`.
+- `Sandbox.create({ keep: true })` is not stopped on dispose. Without `await using`, call `sb.stop()` yourself.
+- Failures throw `SandboxError` (`statusCode` when the API refused); `CommandError` carries the `Result`.
+- With an explicit client, pass it last: `Sandbox.create({ name: 'build' }, client)`, `Sandbox.get('build', client)`.
+
+The id-based layer is `client.sandboxes` (`create`, `get`, `exec`, `startExec`, `execOutput`, `killExec`, `readFile`, `writeFile`, `limits`, ...), returning the API's records.
+
 ## API Reference
 
 ### `inference(config)`

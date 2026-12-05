@@ -113,6 +113,33 @@ describe('SandboxesAPI exec, files, limits', () => {
     expect(JSON.parse(init.body)).toEqual({ command: 'echo', args: ['hi'], timeout_ms: 5000 });
   });
 
+  it('startExec dispatches without a wait and returns the run; stdin is sent', async () => {
+    mockJsonResponse({ success: true, data: { id: 'sb1', remote_id: 'rm1', status: 'running' } });
+    mockJsonResponse({ success: true, data: { id: 'ex1', status: 'pending' } });
+    const run = await api().startExec('sb1', 'cat', { stdin: 'hello' });
+    expect(run.id).toBe('ex1');
+    const [url, init] = mockFetch.mock.calls[1];
+    expect(url).toBe('https://api.test/remotes/rm1/execs');
+    expect(JSON.parse(init.body)).toEqual({ command: 'cat', stdin: 'hello' });
+  });
+
+  it('getExec, execOutput and killExec use the exec-run endpoints', async () => {
+    const sandboxes = api();
+    mockJsonResponse({ success: true, data: { id: 'ex1', status: 'exited', exit_code: 0 } });
+    mockJsonResponse({ success: true, data: [{ id: 'o3', exec_run_id: 'ex1', seq: 3, stream: 'stdout', data: 'aGk=' }] });
+    mockJsonResponse({ success: true, data: null });
+    mockJsonResponse({ ok: true });
+    expect((await sandboxes.getExec('ex1')).exit_code).toBe(0);
+    expect((await sandboxes.execOutput('ex1', 2))[0].seq).toBe(3);
+    expect(await sandboxes.execOutput('ex1')).toEqual([]);
+    await sandboxes.killExec('ex1');
+    expect(mockFetch.mock.calls[0][0]).toBe('https://api.test/execs/ex1');
+    expect(mockFetch.mock.calls[1][0]).toBe('https://api.test/execs/ex1/output?after_seq=2');
+    expect(mockFetch.mock.calls[2][0]).toBe('https://api.test/execs/ex1/output?after_seq=0');
+    expect(mockFetch.mock.calls[3][0]).toBe('https://api.test/execs/ex1/signal');
+    expect(mockFetch.mock.calls[3][1].method).toBe('POST');
+  });
+
   it('exec waits 60 seconds by default', async () => {
     mockJsonResponse({ success: true, data: { id: 'sb1', remote_id: 'rm1', status: 'running' } });
     mockJsonResponse({ success: true, data: { run: { id: 'ex1', status: 'running' }, stdout: '', stderr: '' } });
