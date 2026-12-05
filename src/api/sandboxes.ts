@@ -21,11 +21,27 @@ export interface SandboxExecRun {
   exit_code?: number;
   timed_out?: boolean;
   error?: string;
+  /** The seq of the last output chunk kept. */
+  last_seq?: number;
+  /** The run printed more than its output budget; the chunks past it were not kept. */
+  output_truncated?: boolean;
   [key: string]: unknown;
 }
 
+/** One chunk of a run's output (the API's ExecRunOutputDTO). */
+export interface SandboxExecOutput {
+  id: string;
+  exec_run_id: string;
+  /** Chunks are numbered from 1, in the order the command wrote them. */
+  seq: number;
+  stream: 'stdout' | 'stderr';
+  /** The bytes, base64. */
+  data: string;
+  created_at?: string;
+}
+
 /** A run's statuses once it has finished. */
-const EXEC_RUN_FINISHED: ReadonlySet<SandboxExecRun['status']> = new Set(['exited', 'killed', 'denied']);
+export const EXEC_RUN_FINISHED: ReadonlySet<SandboxExecRun['status']> = new Set(['exited', 'killed', 'denied']);
 
 /** The result of {@link SandboxesAPI.exec}: the run, and the last MiB of each stream. */
 export interface SandboxExecResult {
@@ -46,6 +62,8 @@ export interface SandboxExecOptions {
   env?: string[];
   /** Kill the command after this long (ms). */
   timeoutMs?: number;
+  /** Written to the command's standard input, which is then closed. */
+  stdin?: string;
   /** How long to wait for it to finish, whole seconds from 1 to 600. Default 60. */
   waitSeconds?: number;
 }
@@ -188,12 +206,54 @@ export class SandboxesAPI {
     if (!Number.isInteger(wait) || wait < 1 || wait > EXEC_WAIT_MAX) {
       throw new RangeError(`waitSeconds is whole seconds from 1 to ${EXEC_WAIT_MAX}, not ${wait}`);
     }
+    const data = await this.dispatch<Omit<SandboxExecResult, 'done'>>(id, command, options, wait);
+    return { ...data, done: EXEC_RUN_FINISHED.has(data.run.status) };
+  }
+
+  /**
+   * Start a command on a running sandbox and return its run at once. Follow
+   * it with {@link getExec} and {@link execOutput}; end it with {@link killExec}.
+   */
+  async startExec(id: string, command: string, options: Omit<SandboxExecOptions, 'waitSeconds'> = {}): Promise<SandboxExecRun> {
+    return this.dispatch<SandboxExecRun>(id, command, options, 0);
+  }
+
+  /** A run by its id: its status and, once it has ended, its exit code. */
+  async getExec(runId: string): Promise<SandboxExecRun> {
+    return (await this.http.request<SandboxExecRun>('get', `/execs/${encodeURIComponent(runId)}`)).data;
+  }
+
+  /**
+   * A run's output chunks after seq `afterSeq` (0 for all), in order, at
+   * most 2000 per call.
+   */
+  async execOutput(runId: string, afterSeq = 0): Promise<SandboxExecOutput[]> {
+    const res = await this.http.request<SandboxExecOutput[] | null>('get', `/execs/${encodeURIComponent(runId)}/output`, {
+      params: { after_seq: afterSeq },
+    });
+    return res.data ?? [];
+  }
+
+  /** Kill a running command. */
+  async killExec(runId: string): Promise<void> {
+    await this.http.request<void>('post', `/execs/${encodeURIComponent(runId)}/signal`);
+  }
+
+  /** POST the command to the sandbox's remote, looking the remote up again once if the kept one is gone. */
+  private async dispatch<T>(id: string, command: string, options: SandboxExecOptions, wait: number): Promise<T> {
     const run = async (remoteId: string) => {
-      const res = await this.http.request<Omit<SandboxExecResult, 'done'>>('post', `/remotes/${encodeURIComponent(remoteId)}/execs`, {
-        params: { wait },
-        data: { command, args: options.args, cwd: options.cwd, env: options.env, timeout_ms: options.timeoutMs },
+      const res = await this.http.request<T>('post', `/remotes/${encodeURIComponent(remoteId)}/execs`, {
+        params: wait > 0 ? { wait } : undefined,
+        data: {
+          command,
+          args: options.args,
+          cwd: options.cwd,
+          env: options.env,
+          stdin: options.stdin,
+          timeout_ms: options.timeoutMs,
+        },
       });
-      return { ...res.data, done: EXEC_RUN_FINISHED.has(res.data.run.status) };
+      return res.data;
     };
     const cached = this.remoteIds.get(id);
     if (cached) {
@@ -208,6 +268,14 @@ export class SandboxesAPI {
       }
     }
     return run(await this.remoteId(id));
+  }
+
+  /**
+   * @internal Keep a remote id the caller already read, so the next exec on
+   * the sandbox does not look it up.
+   */
+  rememberRemote(id: string, remoteId: string): void {
+    this.remoteIds.set(id, remoteId);
   }
 
   /** The remote of a running sandbox, looked up and kept for the next exec. */

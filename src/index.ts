@@ -66,6 +66,7 @@ export { MCPServersAPI } from './api/mcp-servers.js';
 export { SandboxesAPI } from './api/sandboxes.js';
 export type {
   SandboxExecRun,
+  SandboxExecOutput,
   SandboxExecResult,
   SandboxExecOptions,
   SandboxFileEntry,
@@ -74,6 +75,15 @@ export type {
   SandboxRange,
   SandboxLimits,
 } from './api/sandboxes.js';
+export { Sandbox, SandboxFiles, Process, SandboxError, CommandError } from './api/sandbox.js';
+export type {
+  Result,
+  OutputChunk,
+  SandboxRunOptions,
+  SandboxCreateOptions,
+  SandboxCommand,
+  SandboxClient,
+} from './api/sandbox.js';
 export { PublicationsAPI } from './api/publications.js';
 
 // Live: the socket of a stream task and the live fields of its schemas
