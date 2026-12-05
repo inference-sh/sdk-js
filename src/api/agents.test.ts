@@ -15,6 +15,7 @@ import {
 } from '../types.js';
 import type { AgentRunDTO } from '../types.js';
 import { learningHooks } from '../hook-builder.js';
+import { internalTools } from '../tool-builder.js';
 import { FilesAPI } from './files.js';
 import { AgentsAPI } from './agents.js';
 
@@ -2590,6 +2591,20 @@ describe('AgentsAPI (template CRUD)', () => {
     expect(body.internal_tools).not.toHaveProperty('spawn');
   });
 
+  it('should pass wait and credentials from internalTools() through createAgent()', async () => {
+    const internal_tools = internalTools().wait().credentials().build();
+    const payload = { name: 'wait-bot', core_app: { ref: 'app/ref' }, internal_tools };
+    mockJsonResponse({ id: 'agent-wait', ...payload });
+
+    await api().createAgent(payload as never);
+
+    const [, init] = mockFetch.mock.calls[0] as [string, RequestInit];
+    expect(JSON.parse(init.body as string).internal_tools).toEqual({
+      wait: true,
+      credentials: true,
+    });
+  });
+
   it('should pass learningHooks() builtin hooks through createAgent()', async () => {
     const hooks = learningHooks({ suggest: true, learn: true });
     const payload = { name: 'learning-bot', core_app: { ref: 'app/ref' }, hooks };
@@ -2798,6 +2813,21 @@ describe('AgentsAPI (template CRUD)', () => {
     const body = JSON.parse(init.body as string);
     expect(body.internal_tools).toEqual(payload.internal_tools);
     expect(body.internal_tools).not.toHaveProperty('spawn');
+  });
+
+  it('should pass wait and credentials from internalTools() through update()', async () => {
+    const payload = {
+      internal_tools: internalTools().wait(false).credentials().build(),
+    };
+    mockJsonResponse({ id: 'agent-1', name: 'coder', ...payload });
+
+    await api().update('agent-1', payload as never);
+
+    const [, init] = mockFetch.mock.calls[0] as [string, RequestInit];
+    expect(JSON.parse(init.body as string).internal_tools).toEqual({
+      wait: false,
+      credentials: true,
+    });
   });
 
   it('should pass lifecycle hooks through update()', async () => {
