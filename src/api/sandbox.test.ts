@@ -98,6 +98,15 @@ describe('Sandbox', () => {
       expect(call(2)[0]).toBe('https://api.test/sandboxes/sb1/stop');
     });
 
+    it('a failed sandbox with keep: true is not stopped', async () => {
+      ok({ id: 'sb1', name: 'build', status: 'pending' });
+      ok({ id: 'sb1', name: 'build', status: 'failed', status_reason: 'no capacity' });
+      const err = await Sandbox.create({ name: 'build', keep: true }, client()).catch((e) => e);
+      expect(err).toBeInstanceOf(SandboxError);
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+      expect(mockFetch.mock.calls.every(([url]) => !String(url).includes('/stop'))).toBe(true);
+    });
+
     it('an API refusal is a SandboxError carrying the status', async () => {
       fail(402, 'not enough credit');
       const err = await Sandbox.create({ name: 'build' }, client()).catch((e) => e);
@@ -121,6 +130,14 @@ describe('Sandbox', () => {
       const sb = await Sandbox.get('sb1', client());
       expect(sb.id).toBe('sb1');
       expect(mockFetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('treats HTTP 400 like 404 and falls back to list by name', async () => {
+      fail(400, 'not a sandbox id');
+      ok({ items: [running], has_next: false });
+      const sb = await Sandbox.get('build', client());
+      expect(sb.id).toBe('sb1');
+      expect(body(1).filters).toEqual([{ field: 'name', operator: 'eq', value: 'build' }]);
     });
 
     it('takes a SandboxesAPI as the client', async () => {
@@ -189,6 +206,26 @@ describe('Sandbox', () => {
       expect(body(0)).toEqual({ command: 'ls', args: ['-la', '/a b'] });
     });
 
+    it('refuses an empty argv array before any request', async () => {
+      const sb = await handle();
+      await expect(sb.run([])).rejects.toThrow('run needs a command');
+      expect(mockFetch).not.toHaveBeenCalled();
+    });
+
+    it.each([0, -1])('refuses timeout %p before any request', async (timeout) => {
+      const sb = await handle();
+      await expect(sb.run('true', { timeout })).rejects.toThrow(/timeout is seconds above 0/);
+      expect(mockFetch).not.toHaveBeenCalled();
+    });
+
+    it('relies on the API default exec wait without passing waitSeconds in options', async () => {
+      const sb = await handle();
+      ok({ run: { id: 'ex1', status: 'exited', exit_code: 0 }, stdout: '', stderr: '' });
+      await sb.run('true');
+      expect(call(0)[0]).toBe('https://api.test/remotes/rm1/execs?wait=60');
+      expect(body(0)).not.toHaveProperty('waitSeconds');
+    });
+
     it('a failing command is not ok, and check throws CommandError with the result', async () => {
       const sb = await handle();
       ok({ run: { id: 'ex1', status: 'exited', exit_code: 2 }, stdout: '', stderr: 'boom\n' });
@@ -213,6 +250,14 @@ describe('Sandbox', () => {
       const r = await sb.run('sleep 99', { timeout: 1 });
       expect(r).toMatchObject({ exitCode: -1, ok: false, timedOut: true });
       expect(() => r.check()).toThrow('command timed out');
+    });
+
+    it('a denied command has exit code -1 and check mentions its status', async () => {
+      const sb = await handle();
+      ok({ run: { id: 'ex1', status: 'denied' }, stdout: '', stderr: 'blocked by policy' });
+      const r = await sb.run('rm -rf /');
+      expect(r.exitCode).toBe(-1);
+      expect(() => r.check()).toThrow('command was denied: blocked by policy');
     });
 
     it('follows a command that outlives the wait, then reads its whole output', async () => {
@@ -247,10 +292,10 @@ describe('Sandbox', () => {
 
     it('retries while the remote is still connecting (409)', async () => {
       const sb = await handle();
-      fail(409, 'the remote is not connected'); // first dispatch
-      ok(running); // exec looks the remote up again
       fail(409, 'the remote is not connected');
-      ok(running); // refresh before the retry
+      ok(running); // refresh after 409
+      fail(409, 'the remote is not connected');
+      ok(running); // refresh before the next exec attempt
       ok({ run: { id: 'ex1', status: 'exited', exit_code: 0 }, stdout: 'ok', stderr: '' });
       expect((await sb.run('true')).stdout).toBe('ok');
     });
@@ -372,7 +417,37 @@ describe('Sandbox', () => {
     });
   });
 
+  describe('ready', () => {
+    it('refreshes once before polling when the last read is stale', async () => {
+      ok({ ...running, status: 'starting', remote_id: undefined });
+      const sb = await Sandbox.get('sb1', client());
+      mockFetch.mockClear();
+      ok(running);
+      await sb.ready();
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      expect(sb.status).toBe('running');
+      expect(sb.remoteId).toBe('rm1');
+    });
+
+    it('times out when the sandbox never becomes ready', async () => {
+      ok({ ...running, status: 'starting', remote_id: undefined });
+      const sb = await Sandbox.get('sb1', client());
+      mockFetch.mockClear();
+      ok({ ...running, status: 'starting', remote_id: undefined });
+      await expect(sb.ready(0)).rejects.toThrow('not ready after 0s');
+    });
+  });
+
   describe('lifecycle', () => {
+    it('start({ wait: false }) returns without polling for ready', async () => {
+      const sb = await handle();
+      ok({ ...running, status: 'pending', desired_state: 'running', remote_id: undefined });
+      await sb.start({ wait: false });
+      expect(sb.status).toBe('pending');
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      expect(call(0)[0]).toBe('https://api.test/sandboxes/sb1/start');
+    });
+
     it('stop, start (waits), refresh, delete', async () => {
       const sb = await handle();
       ok({ ...running, status: 'stopping', desired_state: 'stopped' });
