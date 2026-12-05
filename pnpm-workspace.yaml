@@ -8,6 +8,8 @@ allowBuilds:
 
 # Security overrides for dev-only transitive dependencies (dependabot alerts).
 overrides:
+  # CVE floor (Aikido high, 2026-12-05): brace-expansion 5.0.13.
+  "brace-expansion@>=5 <5.0.13": "^5.0.13"
   'cookie@<0.7.0': ^0.7.2
   'brace-expansion@>=2.0.0 <2.1.7': ^2.1.7
   'vite@>=8.0.0 <8.3.7': ^8.3.7
