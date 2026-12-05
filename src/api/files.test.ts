@@ -1,5 +1,5 @@
 import { HttpClient } from '../http/client.js';
-import { FilesAPI, resolveUpload } from './files.js';
+import { base64ToBytes, FilesAPI, resolveUpload } from './files.js';
 
 const mockFetch = jest.fn();
 global.fetch = mockFetch;
@@ -152,6 +152,21 @@ describe('FilesAPI', () => {
 
       expect(result).toBe('inf://files/b64');
       expect(mockFetch).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe('base64ToBytes', () => {
+    it('decodes standard base64 payloads used by uploads and sandbox exec output', () => {
+      expect(Array.from(base64ToBytes('aGVsbG8='))).toEqual([104, 101, 108, 108, 111]);
+      expect(new TextDecoder().decode(base64ToBytes('4pyT'))).toBe('✓');
+    });
+
+    it('matches resolveUpload decoded bytes for raw base64 strings', async () => {
+      const b64 = Buffer.from('héllo').toString('base64');
+      const { body, contentType } = resolveUpload(b64, { contentType: 'text/plain' });
+      expect(contentType).toBe('text/plain');
+      const fromUpload = new Uint8Array(await (body as Blob).arrayBuffer());
+      expect(Array.from(fromUpload)).toEqual(Array.from(base64ToBytes(b64)));
     });
   });
 

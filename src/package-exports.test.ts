@@ -129,6 +129,15 @@ describe('package export surface', () => {
       expect(main.PolicyKindWebFetch).toBe('WebFetch');
       expect(main.PolicyEffectDeny).toBe('deny');
     });
+
+    it('exports the Sandbox handle and its error types from the main barrel', () => {
+      expect(main.Sandbox).toEqual(expect.any(Function));
+      expect(main.SandboxFiles).toEqual(expect.any(Function));
+      expect(main.Process).toEqual(expect.any(Function));
+      expect(main.SandboxError).toEqual(expect.any(Function));
+      expect(main.CommandError).toEqual(expect.any(Function));
+      expect(main.SandboxesAPI).toEqual(expect.any(Function));
+    });
   });
 
   describe('internal upload module (@inferencesh/sdk/internal/upload)', () => {
