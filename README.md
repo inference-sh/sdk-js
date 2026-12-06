@@ -579,7 +579,7 @@ const done = await p.wait(); // Result with the whole output
 - Failures throw `SandboxError` (`statusCode` when the API refused); `CommandError` carries the `Result`.
 - With an explicit client, pass it last: `Sandbox.create({ name: 'build' }, client)`, `Sandbox.get('build', client)`.
 
-The id-based layer is `client.sandboxes` (`create`, `get`, `exec`, `startExec`, `execOutput`, `killExec`, `readFile`, `writeFile`, `limits`, ...), returning the API's records.
+The id-based layer is `client.sandboxes` (`create`, `get`, `exec`, `startExec`, `waitExec`, `execOutput`, `killExec`, `readFile`, `writeFile`, `importFile`, `exportFile`, `limits`, ...), returning the API's records. Commands and file transfers run as exec runs that the SDK polls (from 300 ms, backing off to 2 s); no request is held open. A transfer whose run does not exit 0 throws `SandboxTransferError` with the run's stderr.
 
 ## API Reference
 

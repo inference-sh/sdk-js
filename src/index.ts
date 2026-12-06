@@ -63,12 +63,13 @@ export { CredentialsAPI } from './api/credentials.js';
 export { SearchAPI } from './api/search.js';
 export { ProjectsAPI } from './api/projects.js';
 export { MCPServersAPI } from './api/mcp-servers.js';
-export { SandboxesAPI } from './api/sandboxes.js';
+export { SandboxesAPI, SandboxTransferError } from './api/sandboxes.js';
 export type {
   SandboxExecRun,
   SandboxExecOutput,
   SandboxExecResult,
   SandboxExecOptions,
+  SandboxWaitExecOptions,
   SandboxFileEntry,
   SandboxFileTransfer,
   SandboxResourceUsage,

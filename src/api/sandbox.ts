@@ -3,6 +3,7 @@ import { InferenceError } from '../http/errors.js';
 import type { CreateSandboxRequest, CursorListRequest, SandboxDTO, SandboxStatus } from '../types.js';
 import { base64ToBytes, FilesAPI } from './files.js';
 import {
+  EXEC_OUTPUT_PAGE,
   EXEC_RUN_FINISHED,
   SandboxesAPI,
   type SandboxExecOptions,
@@ -248,19 +249,19 @@ export class Process {
     }
   }
 
-  /** The output past `cursor.after`, page by page until a page comes back empty. Advances the cursor. */
+  /** The output past `cursor.after`, page by page until a page is not full. Advances the cursor. */
   private async *chunks(cursor: OutputCursor): AsyncGenerator<OutputChunk, void, undefined> {
     for (;;) {
       const page = await call('reading output', () => this.api.execOutput(this.id, cursor.after));
-      if (page.length === 0) {
-        return;
-      }
       for (const c of page) {
         cursor.after = Math.max(cursor.after, c.seq);
         const text = cursor.decoder.decode(c.stream, c.data);
         if (text) {
           yield { stream: c.stream, text };
         }
+      }
+      if (page.length < EXEC_OUTPUT_PAGE) {
+        return;
       }
     }
   }
@@ -272,11 +273,7 @@ export class Process {
 
   /** Wait for it to end and return its whole output. */
   async wait(): Promise<Result> {
-    let run = await call('reading the run', () => this.api.getExec(this.id));
-    while (!EXEC_RUN_FINISHED.has(run.status)) {
-      await sleep(Sandbox.pollIntervalMs);
-      run = await call('reading the run', () => this.api.getExec(this.id));
-    }
+    const run = await call('reading the run', () => this.api.waitExec(this.id));
     const { stdout, stderr } = await this.collect();
     return makeResult(run, stdout, stderr);
   }
@@ -339,7 +336,11 @@ export class SandboxFiles {
  * {@link Sandbox.list}. Without a client these use INFERENCE_API_KEY.
  */
 export class Sandbox {
-  /** How often status and output are polled, in ms. */
+  /**
+   * How often a starting sandbox and a background command's output are
+   * polled, in ms. Waiting for a command to end polls with
+   * {@link SandboxesAPI.pollFirstMs} backing off to {@link SandboxesAPI.pollMaxMs}.
+   */
   static pollIntervalMs = 1000;
 
   /** Files on the sandbox. */
@@ -497,17 +498,8 @@ export class Sandbox {
   run(cmd: SandboxCommand, options?: SandboxRunOptions): Promise<Result | Process>;
   async run(cmd: SandboxCommand, options: SandboxRunOptions = {}): Promise<Result | Process> {
     const { command, options: exec } = execOptions(cmd, options);
-    const follow = (runId: string) => new Process(this.api, runId);
-    if (options.background) {
-      return follow((await this.dispatch(() => this.api.startExec(this.id, command, exec))).id);
-    }
-    // The API holds the request until the command ends (its default, up to a minute) and
-    // answers the last MiB of each stream; past that, follow the run.
-    const waited = await this.dispatch(() => this.api.exec(this.id, command, exec));
-    if (waited.done) {
-      return makeResult(waited.run, waited.stdout, waited.stderr);
-    }
-    return follow(waited.run.id).wait();
+    const proc = new Process(this.api, (await this.dispatch(() => this.api.startExec(this.id, command, exec))).id);
+    return options.background ? proc : proc.wait();
   }
 
   /** Dispatch, waiting for the sandbox first and once more if its remote is still connecting. */

@@ -1,7 +1,7 @@
 import { HttpClient } from '../http/client.js';
 import type { Response } from '../http/response.js';
 import { InferenceError } from '../http/errors.js';
-import type { FilesAPI } from './files.js';
+import { base64ToBytes, type FilesAPI } from './files.js';
 import {
   CreateSandboxRequest,
   CursorListRequest,
@@ -17,7 +17,7 @@ import {
 /** One command run on a remote (the API's ExecRunDTO, the fields read here). */
 export interface SandboxExecRun {
   id: string;
-  status: 'pending' | 'running' | 'exited' | 'killed' | 'denied';
+  status: 'queued' | 'pending' | 'running' | 'exited' | 'killed' | 'denied';
   exit_code?: number;
   timed_out?: boolean;
   error?: string;
@@ -43,12 +43,18 @@ export interface SandboxExecOutput {
 /** A run's statuses once it has finished. */
 export const EXEC_RUN_FINISHED: ReadonlySet<SandboxExecRun['status']> = new Set(['exited', 'killed', 'denied']);
 
+/** The most output chunks one {@link SandboxesAPI.execOutput} call answers. */
+export const EXEC_OUTPUT_PAGE = 2000;
+
+/** How much of each stream {@link SandboxesAPI.exec} returns: the last MiB. */
+const EXEC_TAIL_BYTES = 1 << 20;
+
 /** The result of {@link SandboxesAPI.exec}: the run, and the last MiB of each stream. */
 export interface SandboxExecResult {
   run: SandboxExecRun;
   /**
    * false: the command was still running when the wait ran out; it keeps
-   * running. Read from `run.status` (the API answers no `done`).
+   * running. Read from `run.status`.
    */
   done: boolean;
   stdout: string;
@@ -64,7 +70,7 @@ export interface SandboxExecOptions {
   timeoutMs?: number;
   /** Written to the command's standard input, which is then closed. */
   stdin?: string;
-  /** How long to wait for it to finish, whole seconds from 1 to 600. Default 60. */
+  /** How long to wait for it to finish, in seconds above 0. Default 60. */
   waitSeconds?: number;
 }
 
@@ -87,7 +93,37 @@ export interface SandboxFileTransfer {
   path: string;
   file?: File;
   download_url?: string;
+  /**
+   * The command on the box that moved the bytes, as it ended. Absent from
+   * an older API, which answered once the bytes had moved, and from the
+   * export of an empty file.
+   */
+  run?: SandboxExecRun;
 }
+
+/** An import or export whose command on the box did not exit 0. */
+export class SandboxTransferError extends Error {
+  constructor(
+    message: string,
+    readonly path: string,
+    /** The command that moved the bytes, as it ended; absent when the API answered no run. */
+    readonly run?: SandboxExecRun,
+    /** The end of its stderr, where the transfer prints why it failed. */
+    readonly stderr = ''
+  ) {
+    super(message);
+    this.name = 'SandboxTransferError';
+  }
+}
+
+export interface SandboxWaitExecOptions {
+  /** Return the run as last read once this many ms have passed, even if it has not ended. Default: no limit. */
+  timeoutMs?: number;
+  /** The run as already read (e.g. just started), so the first poll waits. */
+  run?: SandboxExecRun;
+}
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /**
  * One team limit and its use now (the API's ResourceUsage). A `warn` limit
@@ -131,9 +167,6 @@ export interface SandboxLimits {
   disk_kept_for: number;
 }
 
-/** The longest {@link SandboxExecOptions.waitSeconds} the API holds a request. */
-const EXEC_WAIT_MAX = 600;
-
 const filesPath = (id: string, path: string) =>
   `/sandboxes/${encodeURIComponent(id)}/files?path=${encodeURIComponent(path)}`;
 
@@ -145,6 +178,11 @@ const filesPath = (id: string, path: string) =>
  * start, stop and delete answer at once and the status follows.
  */
 export class SandboxesAPI {
+  /** The first wait between polls of a run, in ms; each next one is longer, up to {@link pollMaxMs}. */
+  static pollFirstMs = 300;
+  /** The longest wait between polls of a run, in ms. */
+  static pollMaxMs = 2000;
+
   /** files uploads and deletes the storage copy writeFile and readFile move bytes through. */
   constructor(private readonly http: HttpClient, private readonly files?: FilesAPI) { }
 
@@ -198,24 +236,48 @@ export class SandboxesAPI {
   /**
    * Run a command on a running sandbox and wait for it (up to
    * `waitSeconds`, default 60). Returns the run with the last MiB of stdout
-   * and stderr; `done` is false when it is still running.
+   * and stderr; `done` is false when it is still running. It starts the run,
+   * then polls it: no request is held open.
    */
   async exec(id: string, command: string, options: SandboxExecOptions = {}): Promise<SandboxExecResult> {
     const wait = options.waitSeconds ?? 60;
-    // 0 would answer the bare run, not a result: the API waits only for 1 or more.
-    if (!Number.isInteger(wait) || wait < 1 || wait > EXEC_WAIT_MAX) {
-      throw new RangeError(`waitSeconds is whole seconds from 1 to ${EXEC_WAIT_MAX}, not ${wait}`);
+    if (!(wait > 0) || !Number.isFinite(wait)) {
+      throw new RangeError(`waitSeconds is seconds above 0, not ${wait}`);
     }
-    const data = await this.dispatch<Omit<SandboxExecResult, 'done'>>(id, command, options, wait);
-    return { ...data, done: EXEC_RUN_FINISHED.has(data.run.status) };
+    const started = await this.startExec(id, command, options);
+    const run = await this.waitExec(started.id, { timeoutMs: wait * 1000, run: started });
+    const { stdout, stderr } = await this.outputTail(run.id);
+    return { run, done: EXEC_RUN_FINISHED.has(run.status), stdout, stderr };
   }
 
   /**
    * Start a command on a running sandbox and return its run at once. Follow
-   * it with {@link getExec} and {@link execOutput}; end it with {@link killExec}.
+   * it with {@link waitExec}, {@link getExec} and {@link execOutput}; end it
+   * with {@link killExec}.
    */
   async startExec(id: string, command: string, options: Omit<SandboxExecOptions, 'waitSeconds'> = {}): Promise<SandboxExecRun> {
-    return this.dispatch<SandboxExecRun>(id, command, options, 0);
+    return this.dispatch<SandboxExecRun>(id, command, options);
+  }
+
+  /**
+   * Poll a run until it has ended (or `timeoutMs` has passed) and return it
+   * as last read. Polls start {@link SandboxesAPI.pollFirstMs} apart and
+   * back off to {@link SandboxesAPI.pollMaxMs}.
+   */
+  async waitExec(runId: string, options: SandboxWaitExecOptions = {}): Promise<SandboxExecRun> {
+    const deadline = options.timeoutMs !== undefined ? Date.now() + options.timeoutMs : Infinity;
+    let delay = SandboxesAPI.pollFirstMs;
+    let run = options.run ?? (await this.getExec(runId));
+    while (!EXEC_RUN_FINISHED.has(run.status)) {
+      const left = deadline - Date.now();
+      if (left <= 0) {
+        break;
+      }
+      await sleep(Math.min(delay, left));
+      delay = Math.min(delay * 2, SandboxesAPI.pollMaxMs);
+      run = await this.getExec(runId);
+    }
+    return run;
   }
 
   /** A run by its id: its status and, once it has ended, its exit code. */
@@ -225,7 +287,7 @@ export class SandboxesAPI {
 
   /**
    * A run's output chunks after seq `afterSeq` (0 for all), in order, at
-   * most 2000 per call.
+   * most {@link EXEC_OUTPUT_PAGE} per call.
    */
   async execOutput(runId: string, afterSeq = 0): Promise<SandboxExecOutput[]> {
     const res = await this.http.request<SandboxExecOutput[] | null>('get', `/execs/${encodeURIComponent(runId)}/output`, {
@@ -239,11 +301,70 @@ export class SandboxesAPI {
     await this.http.request<void>('post', `/execs/${encodeURIComponent(runId)}/signal`);
   }
 
+  /** The last MiB of each of a run's streams, read page by page from its kept output. */
+  private async outputTail(runId: string): Promise<{ stdout: string; stderr: string }> {
+    const kept = { stdout: [] as Uint8Array[], stderr: [] as Uint8Array[] };
+    const size = { stdout: 0, stderr: 0 };
+    let after = 0;
+    for (;;) {
+      const page = await this.execOutput(runId, after);
+      for (const c of page) {
+        after = Math.max(after, c.seq);
+        const bytes = base64ToBytes(c.data);
+        const chunks = kept[c.stream];
+        chunks.push(bytes);
+        size[c.stream] += bytes.length;
+        // Drop whole chunks the last MiB no longer needs.
+        while (chunks.length > 1 && size[c.stream] - chunks[0].length >= EXEC_TAIL_BYTES) {
+          size[c.stream] -= (chunks.shift() as Uint8Array).length;
+        }
+      }
+      if (page.length < EXEC_OUTPUT_PAGE) {
+        break;
+      }
+    }
+    const tail = (chunks: Uint8Array[], n: number) => {
+      const all = new Uint8Array(n);
+      let at = 0;
+      for (const c of chunks) {
+        all.set(c, at);
+        at += c.length;
+      }
+      return new TextDecoder().decode(all.subarray(Math.max(0, n - EXEC_TAIL_BYTES)));
+    };
+    return { stdout: tail(kept.stdout, size.stdout), stderr: tail(kept.stderr, size.stderr) };
+  }
+
+  /**
+   * Wait for an import's or export's command to end. The API answers with
+   * that run, or (an older API) once the bytes have moved, without one.
+   */
+  private async settle(what: 'import' | 'export', t: SandboxFileTransfer): Promise<SandboxFileTransfer> {
+    if (!t.run) {
+      if (!t.file) {
+        // An older API's late failure: a problem body under its 200.
+        const detail = (t as { detail?: unknown }).detail;
+        throw new SandboxTransferError(
+          `the ${what} of ${t.path ?? 'the file'} failed: ${typeof detail === 'string' ? detail : 'the API answered no file and no run'}`,
+          t.path
+        );
+      }
+      return t;
+    }
+    const run = await this.waitExec(t.run.id, { run: t.run });
+    if (run.status === 'exited' && run.exit_code === 0) {
+      return { ...t, run };
+    }
+    const stderr = (await this.outputTail(run.id).catch(() => ({ stderr: '' }))).stderr.trim();
+    const how = run.status === 'exited' ? `exited with code ${run.exit_code}` : `was ${run.status}`;
+    const tail = stderr.split('\n').slice(-5).join('\n');
+    throw new SandboxTransferError(`the ${what} of ${t.path} failed: its command ${how}${tail ? `: ${tail}` : ''}`, t.path, run, stderr);
+  }
+
   /** POST the command to the sandbox's remote, looking the remote up again once if the kept one is gone. */
-  private async dispatch<T>(id: string, command: string, options: SandboxExecOptions, wait: number): Promise<T> {
+  private async dispatch<T>(id: string, command: string, options: SandboxExecOptions): Promise<T> {
     const run = async (remoteId: string) => {
       const res = await this.http.request<T>('post', `/remotes/${encodeURIComponent(remoteId)}/execs`, {
-        params: wait > 0 ? { wait } : undefined,
         data: {
           command,
           args: options.args,
@@ -303,20 +424,29 @@ export class SandboxesAPI {
 
   /**
    * Have a running sandbox download a platform file (see `files.upload`) to
-   * an absolute path. The bytes go from storage to the box directly.
+   * an absolute path. The bytes go from storage to the box directly. It
+   * resolves once they are written; a failure throws
+   * {@link SandboxTransferError} with the reason the box gave.
    */
   async importFile(id: string, path: string, fileId: string): Promise<SandboxFileTransfer> {
     const res = await this.http.request<SandboxFileTransfer>('post', `/sandboxes/${encodeURIComponent(id)}/files/import`, {
       data: { path, file_id: fileId },
     });
-    return res.data;
+    return this.settle('import', res.data);
   }
 
   /**
    * Have a running sandbox upload the file at an absolute path into a new
-   * platform file of yours; `download_url` fetches it for 15 minutes.
+   * platform file of yours. It resolves once the upload is done; then
+   * `download_url` fetches it, until 15 minutes after the export began. A
+   * failure throws {@link SandboxTransferError} with the reason the box gave.
    */
   async exportFile(id: string, path: string): Promise<SandboxFileTransfer> {
+    return this.settle('export', await this.startExport(id, path));
+  }
+
+  /** POST the export; its run (if any) is still moving the bytes. */
+  private async startExport(id: string, path: string): Promise<SandboxFileTransfer> {
     const res = await this.http.request<SandboxFileTransfer>('post', `/sandboxes/${encodeURIComponent(id)}/files/export`, {
       data: { path },
     });
@@ -333,8 +463,10 @@ export class SandboxesAPI {
       throw new Error('readFile needs the files API: use the client\'s sandboxes, not a bare SandboxesAPI');
     }
     const files = this.files;
-    const t = await this.exportFile(id, path);
+    const started = await this.startExport(id, path);
     try {
+      // The download URL reads the file only once the upload has ended well.
+      const t = await this.settle('export', started);
       if (!t.download_url) {
         throw new Error(`the export of ${path} returned no download URL`);
       }
@@ -344,8 +476,8 @@ export class SandboxesAPI {
       }
       return new Uint8Array(await res.arrayBuffer());
     } finally {
-      if (t.file?.id) {
-        await files.delete(t.file.id).catch(() => undefined);
+      if (started.file?.id) {
+        await files.delete(started.file.id).catch(() => undefined);
       }
     }
   }
@@ -372,6 +504,7 @@ export class SandboxesAPI {
     const name = path.split('/').pop() || 'file';
     const file = await this.files.upload(blob, { filename: name });
     try {
+      // importFile resolves once the box has the bytes: the storage copy is unused after.
       return await this.importFile(id, path, file.id);
     } finally {
       await this.files.delete(file.id).catch(() => undefined);
