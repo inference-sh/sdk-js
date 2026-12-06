@@ -392,6 +392,18 @@ describe('Sandbox', () => {
       expect(call(4)[1].method).toBe('DELETE');
     });
 
+    it('stop({ force: true }) sends force; dispose is a plain stop', async () => {
+      const sb = await handle();
+      ok({ ...running, status: 'stopping', desired_state: 'stopped' });
+      await sb.stop({ force: true });
+      expect(call(0)[0]).toBe('https://api.test/sandboxes/sb1/stop');
+      expect(body(0)).toEqual({ force: true });
+      ok({ ...running, status: 'stopping', desired_state: 'stopped' });
+      await sb[Symbol.asyncDispose]();
+      expect(call(1)[0]).toBe('https://api.test/sandboxes/sb1/stop');
+      expect(call(1)[1].body).toBeUndefined();
+    });
+
     it('await using stops it', async () => {
       ok(running);
       {

@@ -575,6 +575,7 @@ const done = await p.wait(); // Result with the whole output
 - `sb.run(cmd, { cwd, env, timeout, stdin, background })`: a string runs through `sh -c`, an array (`['ls', '-la']`) runs as given. `timeout` is seconds. It waits for the sandbox to be ready first.
 - `Sandbox.get('build')` finds one by id, remote id or name; `Sandbox.list()` returns all of yours.
 - `sb.stop()`, `sb.start()`, `sb.delete()`, `sb.refresh()`; `sb.id`, `sb.name`, `sb.status`.
+- `sb.stop()` lets running commands finish, for up to 2 minutes, and refuses new ones meanwhile; `sb.stop({ force: true })` stops at once, ending them. Dispose is a plain stop. `client.sandboxes.stop(id, { force: true })` is the same call.
 - `Sandbox.create({ keep: true })` is not stopped on dispose. Without `await using`, call `sb.stop()` yourself.
 - Failures throw `SandboxError` (`statusCode` when the API refused); `CommandError` carries the `Result`.
 - With an explicit client, pass it last: `Sandbox.create({ name: 'build' }, client)`, `Sandbox.get('build', client)`.
