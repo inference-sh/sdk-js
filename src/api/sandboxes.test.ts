@@ -73,6 +73,24 @@ describe('SandboxesAPI', () => {
     expect(init.method).toBe('POST');
   });
 
+  it('stop sends no body; stop with force sends { force: true }', async () => {
+    mockJsonResponse({ id: 'sb-1', desired_state: 'stopped' });
+    await api().stop('sb-1');
+    expect(lastCall()[1].body).toBeUndefined();
+
+    mockFetch.mockClear();
+    mockJsonResponse({ id: 'sb-1', desired_state: 'stopped' });
+    await api().stop('sb-1', { force: false });
+    expect(lastCall()[1].body).toBeUndefined();
+
+    mockFetch.mockClear();
+    mockJsonResponse({ id: 'sb-1', desired_state: 'stopped' });
+    await api().stop('sb-1', { force: true });
+    const [url, init] = lastCall();
+    expect(url).toContain('/sandboxes/sb-1/stop');
+    expect(JSON.parse(init.body as string)).toEqual({ force: true });
+  });
+
   it('should DELETE /sandboxes/{id} for delete()', async () => {
     mockJsonResponse(null);
 
