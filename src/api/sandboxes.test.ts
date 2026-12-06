@@ -211,6 +211,47 @@ describe('SandboxesAPI exec, files, limits', () => {
     expect(mockFetch.mock.calls[3][1].method).toBe('POST');
   });
 
+  describe('waitExec', () => {
+    it('uses the run passed in and polls until it has ended', async () => {
+      ok({ id: 'ex1', status: 'exited', exit_code: 0 });
+      const run = await api().waitExec('ex1', { run: { id: 'ex1', status: 'running' } });
+      expect(run).toEqual({ id: 'ex1', status: 'exited', exit_code: 0 });
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      expect(mockFetch.mock.calls[0][0]).toBe('https://api.test/execs/ex1');
+    });
+
+    it('returns the run as last read once timeoutMs has passed', async () => {
+      ok({ id: 'ex1', status: 'running' });
+      mockFetch.mockImplementation((url: string) =>
+        Promise.resolve({
+          ok: true,
+          status: 200,
+          text: () =>
+            Promise.resolve(
+              JSON.stringify({
+                success: true,
+                data: url.includes('/output') ? [] : { id: 'ex1', status: 'running' },
+              })
+            ),
+        })
+      );
+      try {
+        const run = await api().waitExec('ex1', { run: { id: 'ex1', status: 'running' }, timeoutMs: 1 });
+        expect(run.status).toBe('running');
+      } finally {
+        mockFetch.mockReset();
+      }
+    });
+  });
+
+  it('exec with a denied run is done and carries the final status', async () => {
+    ok(sandbox);
+    ok({ id: 'ex1', status: 'denied' });
+    ok([]);
+    const res = await api().exec('sb1', 'bash', { args: ['-c', 'exit 1'] });
+    expect(res).toMatchObject({ done: true, run: { id: 'ex1', status: 'denied' }, stdout: '', stderr: '' });
+  });
+
   it.each([0, -1, NaN, Infinity])('exec refuses waitSeconds %p before any request', async (waitSeconds) => {
     await expect(api().exec('sb1', 'ls', { waitSeconds })).rejects.toThrow(RangeError);
     expect(mockFetch).not.toHaveBeenCalled();
@@ -294,6 +335,20 @@ describe('SandboxesAPI exec, files, limits', () => {
     expect(mockFetch.mock.calls[4][1].method).toBe('DELETE');
   });
 
+  it('readFile waits for the export run to exit 0 before downloading from storage', async () => {
+    ok({ path: '/a', file: { id: 'f1', size: 1 }, download_url: 'https://store.test/f1', run: { id: 'ex1', status: 'running' } });
+    ok({ id: 'ex1', status: 'running' });
+    ok({ id: 'ex1', status: 'exited', exit_code: 0 });
+    mockBytesResponse(new Uint8Array([42]));
+    ok(null);
+    await api().readFile('sb1', '/a');
+    const downloadAt = mockFetch.mock.calls.findIndex((c) => c[0] === 'https://store.test/f1');
+    const lastExecAt = mockFetch.mock.calls
+      .map((c) => c[0] as string)
+      .lastIndexOf('https://api.test/execs/ex1');
+    expect(downloadAt).toBeGreaterThan(lastExecAt);
+  });
+
   // An older API held the request and answered once the bytes had moved, with no run.
   it('reads a file from an API that answers the finished export (no run)', async () => {
     ok({ path: '/bin/x', file: { id: 'f1', size: 2 }, download_url: 'https://store.test/f1' });
@@ -337,6 +392,7 @@ describe('SandboxesAPI exec, files, limits', () => {
       'the export of /a failed: its command exited with code 1: /a changed size during the transfer; try again'
     );
     expect((err as SandboxTransferError).run?.exit_code).toBe(1);
+    expect((err as SandboxTransferError).stderr).toBe('/a changed size during the transfer; try again');
     expect(mockFetch.mock.calls[2][0]).toBe('https://api.test/execs/ex1/output?after_seq=0');
     expect(mockFetch.mock.calls[3][0]).toBe('https://api.test/files/f1');
     expect(mockFetch.mock.calls[3][1].method).toBe('DELETE');
@@ -354,6 +410,16 @@ describe('SandboxesAPI exec, files, limits', () => {
   it('an export that answered neither run nor file throws', async () => {
     mockJsonResponse({ type: 'about:blank', title: 'Conflict', status: 409, detail: '/a changed size during the transfer; try again' });
     await expect(api().exportFile('sb1', '/a')).rejects.toThrow('the export of the file failed: /a changed size');
+  });
+
+  it('importFile follows the run and throws SandboxTransferError when the command is denied', async () => {
+    ok({ path: '/secret', run: { id: 'ex1', status: 'running' } });
+    ok({ id: 'ex1', status: 'denied' });
+    ok([]);
+    const err = await api().importFile('sb1', '/secret', 'f-upload').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(SandboxTransferError);
+    expect((err as SandboxTransferError).path).toBe('/secret');
+    expect((err as SandboxTransferError).message).toBe('the import of /secret failed: its command was denied');
   });
 
   it('writes bytes: an upload, the import followed to exit 0, then the storage copy deleted', async () => {
@@ -397,7 +463,10 @@ describe('SandboxesAPI exec, files, limits', () => {
     ok({ id: 'ex1', status: 'exited', exit_code: 1 });
     ok([{ seq: 1, stream: 'stderr', data: b64('mkdir: /ro: Read-only file system\n') }]);
     ok(null);
-    await expect(api().writeFile('sb1', '/ro/a', 'hi')).rejects.toThrow(
+    const err = await api().writeFile('sb1', '/ro/a', 'hi').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(SandboxTransferError);
+    expect((err as SandboxTransferError).stderr).toBe('mkdir: /ro: Read-only file system');
+    expect((err as SandboxTransferError).message).toBe(
       'the import of /ro/a failed: its command exited with code 1: mkdir: /ro: Read-only file system'
     );
     expect(mockFetch.mock.calls[5][0]).toBe('https://api.test/files/f9');

@@ -112,6 +112,11 @@ describe('package export surface', () => {
       expect(main.FilesAPI).toBe(FilesAPI);
     });
 
+    it('exports SandboxTransferError for sandbox import/export failures', () => {
+      expect(main.SandboxTransferError).toEqual(expect.any(Function));
+      expect(new main.SandboxTransferError('failed', '/tmp/x').name).toBe('SandboxTransferError');
+    });
+
     it('exports HttpClient.fetch for StreamRequest wiring (v0.21 http)', () => {
       expect(main.HttpClient).toBeDefined();
       expect(main.createHttpClient).toEqual(expect.any(Function));
