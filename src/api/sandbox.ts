@@ -6,6 +6,7 @@ import {
   EXEC_RUN_FINISHED,
   SandboxesAPI,
   type SandboxExecOptions,
+  type StopSandboxOptions,
   type SandboxExecRun,
   type SandboxFileEntry,
 } from './sandboxes.js';
@@ -547,9 +548,13 @@ export class Sandbox {
     return this;
   }
 
-  /** Stop the sandbox. The record stays; start() runs it again. */
-  async stop(): Promise<this> {
-    this.dto = await call(`stopping sandbox ${this.id}`, async () => (await this.api.stop(this.id)).data);
+  /**
+   * Stop the sandbox. The record stays; start() runs it again. Running
+   * commands finish first, for up to 2 minutes; `{ force: true }` stops it at
+   * once, ending them.
+   */
+  async stop(options: StopSandboxOptions = {}): Promise<this> {
+    this.dto = await call(`stopping sandbox ${this.id}`, async () => (await this.api.stop(this.id, options)).data);
     return this;
   }
 

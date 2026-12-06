@@ -74,6 +74,7 @@ export type {
   SandboxResourceUsage,
   SandboxRange,
   SandboxLimits,
+  StopSandboxOptions,
 } from './api/sandboxes.js';
 export { Sandbox, SandboxFiles, Process, SandboxError, CommandError } from './api/sandbox.js';
 export type {

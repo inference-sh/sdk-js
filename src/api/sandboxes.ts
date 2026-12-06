@@ -137,6 +137,12 @@ const EXEC_WAIT_MAX = 600;
 const filesPath = (id: string, path: string) =>
   `/sandboxes/${encodeURIComponent(id)}/files?path=${encodeURIComponent(path)}`;
 
+/** Options for SandboxesAPI.stop and Sandbox.stop. */
+export interface StopSandboxOptions {
+  /** Stop at once, ending running commands. Without it running commands finish first, for up to 2 minutes. */
+  force?: boolean;
+}
+
 /**
  * Sandboxes API
  *
@@ -180,11 +186,14 @@ export class SandboxesAPI {
   }
 
   /**
-   * Stop a sandbox. The record and its remote stay.
+   * Stop a sandbox. The record and its remote stay. A plain stop lets running
+   * commands finish, for up to 2 minutes, and refuses new ones meanwhile;
+   * `force` stops it at once, ending what runs.
    */
-  async stop(id: string): Promise<Response<SandboxDTO>> {
+  async stop(id: string, options: StopSandboxOptions = {}): Promise<Response<SandboxDTO>> {
     this.remoteIds.delete(id);
-    return this.http.request<SandboxDTO>('post', `/sandboxes/${id}/stop`);
+    // A plain stop sends no body.
+    return this.http.request<SandboxDTO>('post', `/sandboxes/${id}/stop`, options.force ? { data: { force: true } } : {});
   }
 
   /**
