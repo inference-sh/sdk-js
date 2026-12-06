@@ -26,6 +26,16 @@ const call = (i: number): [string, RequestInit] => mockFetch.mock.calls[i] as [s
 const body = (i: number) => JSON.parse(call(i)[1].body as string);
 const b64 = (s: string) => Buffer.from(s).toString('base64');
 
+/** Answers a started run, its end, and its output in one page. */
+function finished(run: Record<string, unknown>, stdout = '', stderr = '') {
+  ok({ id: run.id, status: 'pending' });
+  ok(run);
+  const out = [];
+  if (stdout) out.push({ seq: 1, stream: 'stdout', data: b64(stdout) });
+  if (stderr) out.push({ seq: 2, stream: 'stderr', data: b64(stderr) });
+  ok(out);
+}
+
 const running = { id: 'sb1', name: 'build', status: 'running', desired_state: 'running', remote_id: 'rm1' };
 
 function client() {
@@ -43,16 +53,19 @@ async function handle() {
 
 describe('Sandbox', () => {
   const pollMs = Sandbox.pollIntervalMs;
+  const pollFirst = SandboxesAPI.pollFirstMs;
   const envKey = process.env.INFERENCE_API_KEY;
 
   beforeEach(() => {
     jest.clearAllMocks();
     mockFetch.mockReset();
     Sandbox.pollIntervalMs = 0;
+    SandboxesAPI.pollFirstMs = 0;
   });
 
   afterAll(() => {
     Sandbox.pollIntervalMs = pollMs;
+    SandboxesAPI.pollFirstMs = pollFirst;
     process.env.INFERENCE_API_KEY = envKey;
   });
 
@@ -172,26 +185,29 @@ describe('Sandbox', () => {
   describe('run', () => {
     it('runs a string through sh -c and waits', async () => {
       const sb = await handle();
-      ok({ run: { id: 'ex1', status: 'exited', exit_code: 0 }, stdout: 'hi\n', stderr: '' });
+      finished({ id: 'ex1', status: 'exited', exit_code: 0 }, 'hi\n');
 
       const r = await sb.run('echo hi', { cwd: '/work', env: { CI: '1' }, timeout: 5, stdin: 'in' });
 
       expect(r).toMatchObject({ stdout: 'hi\n', stderr: '', exitCode: 0, ok: true, timedOut: false });
       expect(r.check()).toBe(r);
-      expect(call(0)[0]).toBe('https://api.test/remotes/rm1/execs?wait=60');
+      expect(call(0)[0]).toBe('https://api.test/remotes/rm1/execs');
+      expect(call(1)[0]).toBe('https://api.test/execs/ex1');
+      expect(call(2)[0]).toBe('https://api.test/execs/ex1/output?after_seq=0');
+      expect(mockFetch).toHaveBeenCalledTimes(3);
       expect(body(0)).toEqual({ command: 'sh', args: ['-c', 'echo hi'], cwd: '/work', env: ['CI=1'], stdin: 'in', timeout_ms: 5000 });
     });
 
     it('runs an array as given', async () => {
       const sb = await handle();
-      ok({ run: { id: 'ex1', status: 'exited', exit_code: 0 }, stdout: '', stderr: '' });
+      finished({ id: 'ex1', status: 'exited', exit_code: 0 });
       await sb.run(['ls', '-la', '/a b']);
       expect(body(0)).toEqual({ command: 'ls', args: ['-la', '/a b'] });
     });
 
     it('a failing command is not ok, and check throws CommandError with the result', async () => {
       const sb = await handle();
-      ok({ run: { id: 'ex1', status: 'exited', exit_code: 2 }, stdout: '', stderr: 'boom\n' });
+      finished({ id: 'ex1', status: 'exited', exit_code: 2 }, '', 'boom\n');
       const r = await sb.run('false');
       expect(r.ok).toBe(false);
       expect(r.exitCode).toBe(2);
@@ -209,40 +225,42 @@ describe('Sandbox', () => {
 
     it('a killed command has exit code -1', async () => {
       const sb = await handle();
-      ok({ run: { id: 'ex1', status: 'killed', timed_out: true }, stdout: '', stderr: '' });
+      finished({ id: 'ex1', status: 'killed', timed_out: true });
       const r = await sb.run('sleep 99', { timeout: 1 });
       expect(r).toMatchObject({ exitCode: -1, ok: false, timedOut: true });
       expect(() => r.check()).toThrow('command timed out');
     });
 
-    it('follows a command that outlives the wait, then reads its whole output', async () => {
+    it('polls a long command until it ends, then reads its whole output page by page', async () => {
       const sb = await handle();
-      ok({ run: { id: 'ex1', status: 'running' }, stdout: 'partial', stderr: '' });
+      ok({ id: 'ex1', status: 'queued' });
+      ok({ id: 'ex1', status: 'running' });
       ok({ id: 'ex1', status: 'running' });
       ok({ id: 'ex1', status: 'exited', exit_code: 0 });
       ok([
-        { seq: 1, stream: 'stdout', data: b64('a') },
-        { seq: 2, stream: 'stderr', data: b64('e') },
+        ...Array.from({ length: 1999 }, (_, i) => ({ seq: i + 1, stream: 'stdout', data: b64('a') })),
+        { seq: 2000, stream: 'stderr', data: b64('e') },
       ]);
-      ok([{ seq: 3, stream: 'stdout', data: b64('b') }]);
-      ok([]);
+      ok([{ seq: 2001, stream: 'stdout', data: b64('b') }]);
 
       const r = await sb.run('make');
 
-      expect(r).toMatchObject({ stdout: 'ab', stderr: 'e', ok: true });
+      expect(r).toMatchObject({ stdout: 'a'.repeat(1999) + 'b', stderr: 'e', ok: true });
+      expect(call(0)[0]).toBe('https://api.test/remotes/rm1/execs');
       expect(call(1)[0]).toBe('https://api.test/execs/ex1');
-      expect(call(3)[0]).toBe('https://api.test/execs/ex1/output?after_seq=0');
-      expect(call(4)[0]).toBe('https://api.test/execs/ex1/output?after_seq=2');
+      expect(call(4)[0]).toBe('https://api.test/execs/ex1/output?after_seq=0');
+      expect(call(5)[0]).toBe('https://api.test/execs/ex1/output?after_seq=2000');
+      expect(mockFetch).toHaveBeenCalledTimes(6);
     });
 
     it('waits for a sandbox that is still starting', async () => {
       ok({ ...running, status: 'starting', remote_id: undefined });
       const sb = await Sandbox.get('sb1', client());
       ok(running);
-      ok({ run: { id: 'ex1', status: 'exited', exit_code: 0 }, stdout: '', stderr: '' });
+      finished({ id: 'ex1', status: 'exited', exit_code: 0 });
       expect((await sb.run('true')).ok).toBe(true);
       expect(call(1)[0]).toBe('https://api.test/sandboxes/sb1');
-      expect(call(2)[0]).toBe('https://api.test/remotes/rm1/execs?wait=60');
+      expect(call(2)[0]).toBe('https://api.test/remotes/rm1/execs');
     });
 
     it('retries while the remote is still connecting (409)', async () => {
@@ -251,7 +269,7 @@ describe('Sandbox', () => {
       ok(running); // exec looks the remote up again
       fail(409, 'the remote is not connected');
       ok(running); // refresh before the retry
-      ok({ run: { id: 'ex1', status: 'exited', exit_code: 0 }, stdout: 'ok', stderr: '' });
+      finished({ id: 'ex1', status: 'exited', exit_code: 0 }, 'ok');
       expect((await sb.run('true')).stdout).toBe('ok');
     });
 
@@ -282,11 +300,10 @@ describe('Sandbox', () => {
         { seq: 1, stream: 'stdout', data: b64('one\n') },
         { seq: 2, stream: 'stdout', data: e.subarray(0, 1).toString('base64') },
       ]);
+      ok({ id: 'ex1', status: 'running' });
       ok([{ seq: 3, stream: 'stdout', data: e.subarray(1).toString('base64') }]);
-      ok([]);
       ok({ id: 'ex1', status: 'running' });
       ok([{ seq: 4, stream: 'stderr', data: b64('warn') }]);
-      ok([]);
       ok({ id: 'ex1', status: 'exited', exit_code: 0 });
       ok([]);
 
@@ -296,7 +313,10 @@ describe('Sandbox', () => {
       }
 
       expect(got).toEqual(['stdout:one\n', 'stdout:é', 'stderr:warn']);
+      expect(call(3)[0]).toBe('https://api.test/execs/ex1/output?after_seq=2');
       expect(call(5)[0]).toBe('https://api.test/execs/ex1/output?after_seq=3');
+      expect(call(7)[0]).toBe('https://api.test/execs/ex1/output?after_seq=4');
+      expect(mockFetch).toHaveBeenCalledTimes(8);
     });
 
     it('kill() signals the run', async () => {
@@ -313,9 +333,9 @@ describe('Sandbox', () => {
       const sb = await handle();
       ok({ id: 'ex1', status: 'running' });
       const p = await sb.run('x', { background: true });
+      ok({ id: 'ex1', status: 'running' });
       ok({ id: 'ex1', status: 'killed' });
       ok([{ seq: 1, stream: 'stdout', data: b64('bye') }]);
-      ok([]);
       expect(await p.wait()).toMatchObject({ stdout: 'bye', exitCode: -1, ok: false });
     });
   });
@@ -325,16 +345,32 @@ describe('Sandbox', () => {
       const sb = await handle();
       ok([{ id: 'f9', upload_url: 'https://store.test/put/f9' }]);
       mockFetch.mockResolvedValueOnce({ ok: true, status: 200, statusText: 'OK' });
-      ok({ path: '/work/a.py', file: { id: 'f9', size: 8 } });
+      ok({ path: '/work/a.py', file: { id: 'f9', size: 8 }, run: { id: 'ex1', status: 'pending' } });
+      ok({ id: 'ex1', status: 'exited', exit_code: 0 });
       ok(null);
       await sb.files.write('/work/a.py', 'print(1)');
       expect(call(2)[0]).toBe('https://api.test/sandboxes/sb1/files/import');
       expect(body(2)).toEqual({ path: '/work/a.py', file_id: 'f9' });
+      expect(call(3)[0]).toBe('https://api.test/execs/ex1');
+      expect(call(4)[0]).toBe('https://api.test/files/f9');
+    });
+
+    it('a failed import is a SandboxError with the reason the box gave', async () => {
+      const sb = await handle();
+      ok([{ id: 'f9', upload_url: 'https://store.test/put/f9' }]);
+      mockFetch.mockResolvedValueOnce({ ok: true, status: 200, statusText: 'OK' });
+      ok({ path: '/work/a.py', file: { id: 'f9', size: 8 }, run: { id: 'ex1', status: 'running' } });
+      ok({ id: 'ex1', status: 'exited', exit_code: 1 });
+      ok([{ seq: 1, stream: 'stderr', data: b64('No space left on device\n') }]);
+      ok(null);
+      const err = await sb.files.write('/work/a.py', 'print(1)').catch((e) => e);
+      expect(err).toBeInstanceOf(SandboxError);
+      expect(err.message).toBe('writing /work/a.py: the import of /work/a.py failed: its command exited with code 1: No space left on device');
     });
 
     it('writes an empty file with a command', async () => {
       const sb = await handle();
-      ok({ run: { id: 'ex1', status: 'exited', exit_code: 0 }, stdout: '', stderr: '' });
+      finished({ id: 'ex1', status: 'exited', exit_code: 0 });
       await sb.files.write('/work/empty', '');
       expect(body(0).command).toBe('sh');
       expect(body(0).args.slice(-1)).toEqual(['/work/empty']);
@@ -343,7 +379,8 @@ describe('Sandbox', () => {
     it('reads bytes and text', async () => {
       const sb = await handle();
       for (let i = 0; i < 2; i++) {
-        ok({ path: '/a', file: { id: 'f1' }, download_url: 'https://store.test/f1' });
+        ok({ path: '/a', file: { id: 'f1' }, download_url: 'https://store.test/f1', run: { id: 'ex1', status: 'running' } });
+        ok({ id: 'ex1', status: 'exited', exit_code: 0 });
         const bytes = new TextEncoder().encode('héllo');
         mockFetch.mockResolvedValueOnce({ ok: true, status: 200, arrayBuffer: () => Promise.resolve(bytes.buffer) });
         ok(null);

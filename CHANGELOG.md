@@ -10,6 +10,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - `ErrorCodePaymentDeclined` (`payment_declined`, 400): the cardholder's bank declined a saved-card charge; the message carries the bank's reason (api-v1670).
 - Agent config and version `vault`: the agent's vault, by id or name.
+- `sandboxes.waitExec(runId, { timeoutMs })`: poll a run until it ends; `SandboxesAPI.pollFirstMs` (300) and `pollMaxMs` (2000) set the backoff.
+- `SandboxTransferError` (`path`, `run`, `stderr`): an import or export whose command on the box did not exit 0.
+- `SandboxFileTransfer.run` and the exec run status `queued`.
+
+### Changed
+- Sandboxes no longer rely on the API holding a request open. `exec` starts the run (no `?wait`), polls `GET /execs/{id}` until it ends or `waitSeconds` passes, then reads the last MiB of each stream from `/execs/{id}/output`. `waitSeconds` is any number of seconds above 0 (the 600 cap is gone).
+- `importFile`/`exportFile` follow the run the API answers with and resolve once it exits 0; otherwise they throw `SandboxTransferError` with its stderr. Against an API that still answers the finished transfer (no `run`), the result is returned as is; one with neither `run` nor `file` throws. `writeFile` deletes its storage copy only after the import run has ended; `readFile` downloads only after the export run exited 0.
+- `Sandbox.run` starts the command and follows it (`Process.wait`), polling with the same backoff.
+
+### Removed
+- The HTTP client no longer turns a problem body under a 200 into an error (it existed only for held requests).
 
 ## [0.46.0] - 2026-12-01
 

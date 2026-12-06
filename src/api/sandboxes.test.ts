@@ -1,5 +1,5 @@
 import { HttpClient } from '../http/client.js';
-import { SandboxesAPI } from './sandboxes.js';
+import { SandboxesAPI, SandboxTransferError } from './sandboxes.js';
 import { FilesAPI } from './files.js';
 
 const mockFetch = jest.fn();
@@ -118,22 +118,75 @@ describe('SandboxesAPI exec, files, limits', () => {
 
   beforeEach(() => jest.clearAllMocks());
 
-  it('exec dispatches on the sandbox remote and waits', async () => {
-    mockJsonResponse({ success: true, data: { id: 'sb1', remote_id: 'rm1', status: 'running' } });
-    mockJsonResponse({ success: true, data: { run: { id: 'ex1', status: 'exited', exit_code: 0 }, stdout: 'hi\n', stderr: '' } });
+  const pollFirst = SandboxesAPI.pollFirstMs;
+  beforeAll(() => {
+    SandboxesAPI.pollFirstMs = 0;
+  });
+  afterAll(() => {
+    SandboxesAPI.pollFirstMs = pollFirst;
+  });
+
+  const b64 = (s: string) => Buffer.from(s).toString('base64');
+  const sandbox = { id: 'sb1', remote_id: 'rm1', status: 'running' };
+  const ok = (data: unknown) => mockJsonResponse({ success: true, data });
+
+  it('exec starts the run without a wait, polls it until it ends, then reads its output', async () => {
+    ok(sandbox);
+    ok({ id: 'ex1', status: 'queued' });
+    ok({ id: 'ex1', status: 'running' });
+    ok({ id: 'ex1', status: 'exited', exit_code: 0 });
+    ok([
+      { seq: 1, stream: 'stdout', data: b64('hi\n') },
+      { seq: 2, stream: 'stderr', data: b64('warn') },
+    ]);
     const res = await api().exec('sb1', 'echo', { args: ['hi'], waitSeconds: 30, timeoutMs: 5000 });
-    expect(res.done).toBe(true);
-    expect(res.run.exit_code).toBe(0);
-    expect(res.stdout).toBe('hi\n');
+    expect(res).toEqual({ run: { id: 'ex1', status: 'exited', exit_code: 0 }, done: true, stdout: 'hi\n', stderr: 'warn' });
     const [url, init] = mockFetch.mock.calls[1];
-    expect(url).toBe('https://api.test/remotes/rm1/execs?wait=30');
+    expect(url).toBe('https://api.test/remotes/rm1/execs');
     expect(init.method).toBe('POST');
     expect(JSON.parse(init.body)).toEqual({ command: 'echo', args: ['hi'], timeout_ms: 5000 });
+    expect(mockFetch.mock.calls[2][0]).toBe('https://api.test/execs/ex1');
+    expect(mockFetch.mock.calls[3][0]).toBe('https://api.test/execs/ex1');
+    expect(mockFetch.mock.calls[4][0]).toBe('https://api.test/execs/ex1/output?after_seq=0');
+    expect(mockFetch).toHaveBeenCalledTimes(5);
+  });
+
+  it('exec returns done: false with the output so far when the wait runs out', async () => {
+    ok(sandbox);
+    ok({ id: 'ex1', status: 'running' });
+    mockFetch.mockImplementation((url: string) => {
+      const data = url.includes('/output') ? [{ seq: 1, stream: 'stdout', data: b64('partial') }] : { id: 'ex1', status: 'running' };
+      return Promise.resolve({ ok: true, status: 200, text: () => Promise.resolve(JSON.stringify({ success: true, data })) });
+    });
+    try {
+      const res = await api().exec('sb1', 'sleep', { args: ['999'], waitSeconds: 0.05 });
+      expect(res.done).toBe(false);
+      expect(res.run.status).toBe('running');
+      expect(res.stdout).toBe('partial');
+    } finally {
+      mockFetch.mockReset();
+    }
+  });
+
+  it('exec pages the output and keeps the last MiB of each stream', async () => {
+    const MiB = 1 << 20;
+    ok(sandbox);
+    ok({ id: 'ex1', status: 'exited', exit_code: 0 });
+    // A full page of 2000 chunks, then a short one: 2001 chunks of 1 KiB of stdout.
+    const kib = (i: number) => String.fromCharCode(97 + (i % 26)).repeat(1024);
+    ok(Array.from({ length: 2000 }, (_, i) => ({ seq: i + 1, stream: 'stdout', data: b64(kib(i)) })));
+    ok([{ seq: 2001, stream: 'stdout', data: b64(kib(2000)) }]);
+    const res = await api().exec('sb1', 'yes');
+    expect(res.stdout.length).toBe(MiB);
+    expect(res.stdout.endsWith(kib(2000))).toBe(true);
+    expect(res.stdout.startsWith(kib(2001 - 1024))).toBe(true);
+    expect(res.stderr).toBe('');
+    expect(mockFetch.mock.calls[3][0]).toBe('https://api.test/execs/ex1/output?after_seq=2000');
   });
 
   it('startExec dispatches without a wait and returns the run; stdin is sent', async () => {
-    mockJsonResponse({ success: true, data: { id: 'sb1', remote_id: 'rm1', status: 'running' } });
-    mockJsonResponse({ success: true, data: { id: 'ex1', status: 'pending' } });
+    ok(sandbox);
+    ok({ id: 'ex1', status: 'pending' });
     const run = await api().startExec('sb1', 'cat', { stdin: 'hello' });
     expect(run.id).toBe('ex1');
     const [url, init] = mockFetch.mock.calls[1];
@@ -143,9 +196,9 @@ describe('SandboxesAPI exec, files, limits', () => {
 
   it('getExec, execOutput and killExec use the exec-run endpoints', async () => {
     const sandboxes = api();
-    mockJsonResponse({ success: true, data: { id: 'ex1', status: 'exited', exit_code: 0 } });
-    mockJsonResponse({ success: true, data: [{ id: 'o3', exec_run_id: 'ex1', seq: 3, stream: 'stdout', data: 'aGk=' }] });
-    mockJsonResponse({ success: true, data: null });
+    ok({ id: 'ex1', status: 'exited', exit_code: 0 });
+    ok([{ id: 'o3', exec_run_id: 'ex1', seq: 3, stream: 'stdout', data: 'aGk=' }]);
+    ok(null);
     mockJsonResponse({ ok: true });
     expect((await sandboxes.getExec('ex1')).exit_code).toBe(0);
     expect((await sandboxes.execOutput('ex1', 2))[0].seq).toBe(3);
@@ -158,53 +211,49 @@ describe('SandboxesAPI exec, files, limits', () => {
     expect(mockFetch.mock.calls[3][1].method).toBe('POST');
   });
 
-  it('exec waits 60 seconds by default', async () => {
-    mockJsonResponse({ success: true, data: { id: 'sb1', remote_id: 'rm1', status: 'running' } });
-    mockJsonResponse({ success: true, data: { run: { id: 'ex1', status: 'running' }, stdout: '', stderr: '' } });
-    const res = await api().exec('sb1', 'sleep', { args: ['999'] });
-    expect(res.done).toBe(false);
-    expect(mockFetch.mock.calls[1][0]).toBe('https://api.test/remotes/rm1/execs?wait=60');
-  });
-
-  // wait=0 answers the bare run, not a result; over 600 the API refuses.
-  it.each([0, 601, 1.5, -1])('exec refuses waitSeconds %p before any request', async (waitSeconds) => {
+  it.each([0, -1, NaN, Infinity])('exec refuses waitSeconds %p before any request', async (waitSeconds) => {
     await expect(api().exec('sb1', 'ls', { waitSeconds })).rejects.toThrow(RangeError);
     expect(mockFetch).not.toHaveBeenCalled();
   });
 
-  // Past the heartbeat the API has sent 200; a failed wait is a problem body under it.
-  it('exec throws a problem body that came under a 200', async () => {
-    mockJsonResponse({ success: true, data: { id: 'sb1', remote_id: 'rm1', status: 'running' } });
-    mockJsonResponse({ type: 'https://inference.sh/problems/internal', title: 'Internal', status: 500, detail: 'Failed to wait for exec' });
-    await expect(api().exec('sb1', 'make', { waitSeconds: 300 })).rejects.toThrow('HTTP 500: Failed to wait for exec');
+  it('exec takes a wait past the old 600 s cap', async () => {
+    ok(sandbox);
+    ok({ id: 'ex1', status: 'exited', exit_code: 0 });
+    ok([]);
+    expect((await api().exec('sb1', 'make', { waitSeconds: 3600 })).done).toBe(true);
+    expect(mockFetch.mock.calls[1][0]).toBe('https://api.test/remotes/rm1/execs');
   });
 
   it('exec keeps the remote id: the next exec on the sandbox does not look it up', async () => {
     const sandboxes = api();
-    mockJsonResponse({ success: true, data: { id: 'sb1', remote_id: 'rm1', status: 'running' } });
-    mockJsonResponse({ success: true, data: { run: { id: 'ex1', status: 'exited' }, stdout: '', stderr: '' } });
-    mockJsonResponse({ success: true, data: { run: { id: 'ex2', status: 'killed' }, stdout: '', stderr: '' } });
+    ok(sandbox);
+    ok({ id: 'ex1', status: 'exited' });
+    ok([]);
+    ok({ id: 'ex2', status: 'killed' });
+    ok([]);
     await sandboxes.exec('sb1', 'true');
     expect((await sandboxes.exec('sb1', 'true')).done).toBe(true);
-    expect(mockFetch).toHaveBeenCalledTimes(3);
-    expect(mockFetch.mock.calls[2][0]).toBe('https://api.test/remotes/rm1/execs?wait=60');
+    expect(mockFetch).toHaveBeenCalledTimes(5);
+    expect(mockFetch.mock.calls[3][0]).toBe('https://api.test/remotes/rm1/execs');
   });
 
   it.each([404, 409])('exec looks the remote up again once when the kept one answers %p', async (status) => {
     const sandboxes = api();
-    mockJsonResponse({ success: true, data: { id: 'sb1', remote_id: 'rm1', status: 'running' } });
-    mockJsonResponse({ success: true, data: { run: { id: 'ex1', status: 'exited' }, stdout: '', stderr: '' } });
+    ok(sandbox);
+    ok({ id: 'ex1', status: 'exited' });
+    ok([]);
     await sandboxes.exec('sb1', 'true');
     mockFetch.mockResolvedValueOnce({
       ok: false,
       status,
       text: () => Promise.resolve(JSON.stringify({ title: 'gone', status, detail: 'remote gone' })),
     });
-    mockJsonResponse({ success: true, data: { id: 'sb1', remote_id: 'rm2', status: 'running' } });
-    mockJsonResponse({ success: true, data: { run: { id: 'ex2', status: 'exited' }, stdout: 'ok', stderr: '' } });
+    ok({ id: 'sb1', remote_id: 'rm2', status: 'running' });
+    ok({ id: 'ex2', status: 'exited' });
+    ok([{ seq: 1, stream: 'stdout', data: b64('ok') }]);
     expect((await sandboxes.exec('sb1', 'true')).stdout).toBe('ok');
-    expect(mockFetch.mock.calls[3][0]).toBe('https://api.test/sandboxes/sb1');
-    expect(mockFetch.mock.calls[4][0]).toBe('https://api.test/remotes/rm2/execs?wait=60');
+    expect(mockFetch.mock.calls[4][0]).toBe('https://api.test/sandboxes/sb1');
+    expect(mockFetch.mock.calls[5][0]).toBe('https://api.test/remotes/rm2/execs');
   });
 
   it('exec refuses a sandbox that is not running', async () => {
@@ -225,25 +274,46 @@ describe('SandboxesAPI exec, files, limits', () => {
     expect(mockFetch.mock.calls[0][0]).toBe('https://api.test/sandboxes/sb1/files?path=%2Fhome%2Fuser%2Fa%20b');
   });
 
-  it('reads a binary file: an export, then the download, then the storage copy deleted', async () => {
-    mockJsonResponse({ success: true, data: { path: '/bin/x', file: { id: 'f1', size: 4 }, download_url: 'https://store.test/f1?sig=1' } });
+  // The API (from no-held on) answers the export at once with the run that uploads the bytes.
+  it('reads a binary file: the export, its run followed to exit 0, then the download, then the storage copy deleted', async () => {
+    ok({ path: '/bin/x', file: { id: 'f1', size: 4 }, download_url: 'https://store.test/f1?sig=1', run: { id: 'ex1', status: 'pending' } });
+    ok({ id: 'ex1', status: 'running' });
+    ok({ id: 'ex1', status: 'exited', exit_code: 0 });
     mockBytesResponse(new Uint8Array([0, 255, 10, 128]));
-    mockJsonResponse({ success: true, data: null });
+    ok(null);
     const got = await api().readFile('sb1', '/bin/x');
     expect(Array.from(got)).toEqual([0, 255, 10, 128]);
     const [url, init] = mockFetch.mock.calls[0];
     expect(url).toBe('https://api.test/sandboxes/sb1/files/export');
     expect(JSON.parse(init.body)).toEqual({ path: '/bin/x' });
-    expect(mockFetch.mock.calls[1][0]).toBe('https://store.test/f1?sig=1');
-    expect(mockFetch.mock.calls[1][1]).toBeUndefined();
-    expect(mockFetch.mock.calls[2][0]).toBe('https://api.test/files/f1');
-    expect(mockFetch.mock.calls[2][1].method).toBe('DELETE');
+    expect(mockFetch.mock.calls[1][0]).toBe('https://api.test/execs/ex1');
+    expect(mockFetch.mock.calls[2][0]).toBe('https://api.test/execs/ex1');
+    expect(mockFetch.mock.calls[3][0]).toBe('https://store.test/f1?sig=1');
+    expect(mockFetch.mock.calls[3][1]).toBeUndefined();
+    expect(mockFetch.mock.calls[4][0]).toBe('https://api.test/files/f1');
+    expect(mockFetch.mock.calls[4][1].method).toBe('DELETE');
+  });
+
+  // An older API held the request and answered once the bytes had moved, with no run.
+  it('reads a file from an API that answers the finished export (no run)', async () => {
+    ok({ path: '/bin/x', file: { id: 'f1', size: 2 }, download_url: 'https://store.test/f1' });
+    mockBytesResponse(new Uint8Array([1, 2]));
+    ok(null);
+    expect(Array.from(await api().readFile('sb1', '/bin/x'))).toEqual([1, 2]);
+    expect(mockFetch.mock.calls[1][0]).toBe('https://store.test/f1');
+  });
+
+  it('an export of an empty file has no run and is done', async () => {
+    const t = { path: '/empty', file: { id: 'f1', size: 0 }, download_url: 'https://store.test/f1' };
+    ok(t);
+    expect(await api().exportFile('sb1', '/empty')).toEqual(t);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
   });
 
   it('reads a text file as UTF-8, keeping a BOM', async () => {
-    mockJsonResponse({ success: true, data: { path: '/a.txt', file: { id: 'f1', size: 8 }, download_url: 'https://store.test/f1' } });
+    ok({ path: '/a.txt', file: { id: 'f1', size: 8 }, download_url: 'https://store.test/f1' });
     mockBytesResponse(new TextEncoder().encode('\ufeffhéllo'));
-    mockJsonResponse({ success: true, data: null });
+    ok(null);
     expect(await api().readTextFile('sb1', '/a.txt')).toBe('\ufeffhéllo');
   });
 
@@ -256,17 +326,47 @@ describe('SandboxesAPI exec, files, limits', () => {
     await expect(api().readFile('sb1', '/nope')).rejects.toThrow('no such path');
   });
 
-  it('an export that failed after the 200 throws its problem body', async () => {
-    mockJsonResponse({ type: 'about:blank', title: 'Conflict', status: 409, detail: '/a changed size during the transfer; try again' });
-    await expect(api().exportFile('sb1', '/a')).rejects.toThrow('changed size');
+  it('an export whose run fails throws its stderr, does not download, and deletes the storage copy', async () => {
+    ok({ path: '/a', file: { id: 'f1', size: 9 }, download_url: 'https://store.test/f1', run: { id: 'ex1', status: 'running' } });
+    ok({ id: 'ex1', status: 'exited', exit_code: 1 });
+    ok([{ seq: 1, stream: 'stderr', data: b64('/a changed size during the transfer; try again\n') }]);
+    ok(null);
+    const err = await api().readFile('sb1', '/a').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(SandboxTransferError);
+    expect((err as SandboxTransferError).message).toBe(
+      'the export of /a failed: its command exited with code 1: /a changed size during the transfer; try again'
+    );
+    expect((err as SandboxTransferError).run?.exit_code).toBe(1);
+    expect(mockFetch.mock.calls[2][0]).toBe('https://api.test/execs/ex1/output?after_seq=0');
+    expect(mockFetch.mock.calls[3][0]).toBe('https://api.test/files/f1');
+    expect(mockFetch.mock.calls[3][1].method).toBe('DELETE');
+    expect(mockFetch).toHaveBeenCalledTimes(4);
   });
 
-  it('writes bytes: an upload, the import, then the storage copy deleted', async () => {
-    mockJsonResponse({ success: true, data: [{ id: 'f9', upload_url: 'https://store.test/put/f9' }] });
+  it('a killed transfer run throws', async () => {
+    ok({ path: '/a', file: { id: 'f1' }, run: { id: 'ex1', status: 'running' } });
+    ok({ id: 'ex1', status: 'killed' });
+    ok([]);
+    await expect(api().exportFile('sb1', '/a')).rejects.toThrow('the export of /a failed: its command was killed');
+  });
+
+  // An older API's late failure: a problem body under its 200, with neither run nor file.
+  it('an export that answered neither run nor file throws', async () => {
+    mockJsonResponse({ type: 'about:blank', title: 'Conflict', status: 409, detail: '/a changed size during the transfer; try again' });
+    await expect(api().exportFile('sb1', '/a')).rejects.toThrow('the export of the file failed: /a changed size');
+  });
+
+  it('writes bytes: an upload, the import followed to exit 0, then the storage copy deleted', async () => {
+    ok([{ id: 'f9', upload_url: 'https://store.test/put/f9' }]);
     mockFetch.mockResolvedValueOnce({ ok: true, status: 200, statusText: 'OK' });
-    mockJsonResponse({ success: true, data: { path: '/tmp/a', file: { id: 'f9', size: 3 } } });
-    mockJsonResponse({ success: true, data: null });
-    expect(await api().writeFile('sb1', '/tmp/a', new Uint8Array([1, 2, 3]))).toEqual({ path: '/tmp/a', file: { id: 'f9', size: 3 } });
+    ok({ path: '/tmp/a', file: { id: 'f9', size: 3 }, run: { id: 'ex1', status: 'pending' } });
+    ok({ id: 'ex1', status: 'exited', exit_code: 0 });
+    ok(null);
+    expect(await api().writeFile('sb1', '/tmp/a', new Uint8Array([1, 2, 3]))).toEqual({
+      path: '/tmp/a',
+      file: { id: 'f9', size: 3 },
+      run: { id: 'ex1', status: 'exited', exit_code: 0 },
+    });
     const create = JSON.parse(mockFetch.mock.calls[0][1].body);
     expect(create.files[0].filename).toBe('a');
     expect(create.files[0].size).toBe(3);
@@ -275,19 +375,44 @@ describe('SandboxesAPI exec, files, limits', () => {
     const [url, init] = mockFetch.mock.calls[2];
     expect(url).toBe('https://api.test/sandboxes/sb1/files/import');
     expect(JSON.parse(init.body)).toEqual({ path: '/tmp/a', file_id: 'f9' });
-    expect(mockFetch.mock.calls[3][0]).toBe('https://api.test/files/f9');
-    expect(mockFetch.mock.calls[3][1].method).toBe('DELETE');
+    // The storage copy is deleted only after the run that reads it has ended.
+    expect(mockFetch.mock.calls[3][0]).toBe('https://api.test/execs/ex1');
+    expect(mockFetch.mock.calls[4][0]).toBe('https://api.test/files/f9');
+    expect(mockFetch.mock.calls[4][1].method).toBe('DELETE');
   });
 
-  it('deletes the storage copy when the import fails', async () => {
-    mockJsonResponse({ success: true, data: [{ id: 'f9', upload_url: 'https://store.test/put/f9' }] });
+  it('writes against an API that answers the finished import (no run)', async () => {
+    ok([{ id: 'f9', upload_url: 'https://store.test/put/f9' }]);
+    mockFetch.mockResolvedValueOnce({ ok: true, status: 200, statusText: 'OK' });
+    ok({ path: '/tmp/a', file: { id: 'f9', size: 2 } });
+    ok(null);
+    expect(await api().writeFile('sb1', '/tmp/a', 'hi')).toEqual({ path: '/tmp/a', file: { id: 'f9', size: 2 } });
+    expect(mockFetch.mock.calls[3][0]).toBe('https://api.test/files/f9');
+  });
+
+  it('an import whose run fails throws its stderr, then deletes the storage copy', async () => {
+    ok([{ id: 'f9', upload_url: 'https://store.test/put/f9' }]);
+    mockFetch.mockResolvedValueOnce({ ok: true, status: 200, statusText: 'OK' });
+    ok({ path: '/ro/a', file: { id: 'f9', size: 2 }, run: { id: 'ex1', status: 'running' } });
+    ok({ id: 'ex1', status: 'exited', exit_code: 1 });
+    ok([{ seq: 1, stream: 'stderr', data: b64('mkdir: /ro: Read-only file system\n') }]);
+    ok(null);
+    await expect(api().writeFile('sb1', '/ro/a', 'hi')).rejects.toThrow(
+      'the import of /ro/a failed: its command exited with code 1: mkdir: /ro: Read-only file system'
+    );
+    expect(mockFetch.mock.calls[5][0]).toBe('https://api.test/files/f9');
+    expect(mockFetch.mock.calls[5][1].method).toBe('DELETE');
+  });
+
+  it('deletes the storage copy when the import is refused', async () => {
+    ok([{ id: 'f9', upload_url: 'https://store.test/put/f9' }]);
     mockFetch.mockResolvedValueOnce({ ok: true, status: 200, statusText: 'OK' });
     mockFetch.mockResolvedValueOnce({
       ok: false,
       status: 409,
       text: () => Promise.resolve(JSON.stringify({ error: { code: 'conflict', message: 'the sandbox is not running; start it first' } })),
     });
-    mockJsonResponse({ success: true, data: null });
+    ok(null);
     await expect(api().writeFile('sb1', '/tmp/a', 'hi')).rejects.toThrow('not running');
     expect(mockFetch.mock.calls[3][0]).toBe('https://api.test/files/f9');
   });
