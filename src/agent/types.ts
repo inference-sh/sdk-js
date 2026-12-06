@@ -412,4 +412,12 @@ export interface InternalActions {
 export interface ActionsResult {
   publicActions: AgentChatActions;
   internalActions: InternalActions;
+  /**
+   * Stops the stream and drops every later write (state, stream ref,
+   * callbacks) from these actions, including work already in flight. The
+   * provider calls it when its client is replaced or it unmounts.
+   */
+  retire: () => void;
+  /** Undoes retire() for a remount of the same actions (React StrictMode). */
+  activate: () => void;
 }

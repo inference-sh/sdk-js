@@ -46,7 +46,33 @@ function isTransient(err: unknown): boolean {
 
 export function createActions(ctx: ActionsContext): ActionsResult {
   const dispatchedToolInvocations = new Set<string>();
-  const { client, dispatch, getState, getConfig, getChatId, getClientToolHandlers, getStreamManager, setStreamManager, getStreamEnabled, getPollIntervalMs, callbacks } = ctx;
+  const { getState, getConfig, getChatId, getClientToolHandlers, getStreamManager, getStreamEnabled, getPollIntervalMs } = ctx;
+
+  // Set by retire(): the provider replaced the client (another key, another
+  // account) or unmounted. Work these actions started is still in flight with
+  // the old client (a poll fetch, a send, a resync), and when it lands it must
+  // not write into the state, the stream ref or the callbacks that now belong
+  // to the new client. Every write and API call goes through the guards below.
+  let retired = false;
+  const dispatch: ActionsContext['dispatch'] = (action) => {
+    if (!retired) ctx.dispatch(action);
+  };
+  const setStreamManager: ActionsContext['setStreamManager'] = (manager) => {
+    if (!retired) ctx.setStreamManager(manager);
+  };
+  const callbacks: Required<ActionsContext['callbacks']> = {
+    onChatCreated: (chatId) => { if (!retired) ctx.callbacks.onChatCreated?.(chatId); },
+    onStatusChange: (status) => { if (!retired) ctx.callbacks.onStatusChange?.(status); },
+    onError: (error) => { if (!retired) ctx.callbacks.onError?.(error); },
+    onTurnEnd: (chat) => { if (!retired) ctx.callbacks.onTurnEnd?.(chat); },
+  };
+  // The client, for a call about to go out. Retired actions refuse: they may
+  // still be held (a stale closure in a component), and the old client's
+  // credentials are not used once the provider has moved on.
+  const apiClient = (): ActionsContext['client'] => {
+    if (retired) throw new Error('[AgentSDK] These chat actions belong to a replaced client');
+    return ctx.client;
+  };
 
   /**
    * The interrupt a call awaiting approval waits on: approving or rejecting
@@ -59,7 +85,7 @@ export function createActions(ctx: ActionsContext): ActionsResult {
     let interrupt = approvalInterrupt(chat?.pending_interrupts, toolInvocationId);
     const runId = chat?.active_run?.id;
     if (!interrupt && runId) {
-      interrupt = approvalInterrupt(await api.listRunInterrupts(client, runId), toolInvocationId);
+      interrupt = approvalInterrupt(await api.listRunInterrupts(apiClient(), runId), toolInvocationId);
     }
     if (!interrupt) throw new Error(`Tool call ${toolInvocationId} is not awaiting approval`);
     return interrupt.id;
@@ -78,12 +104,14 @@ export function createActions(ctx: ActionsContext): ActionsResult {
   const deliverToolResult = async (invocationId: string, output: ClientToolResult) => {
     for (let attempt = 1; ; attempt++) {
       try {
-        if (typeof output === 'string') await api.submitToolResult(client, invocationId, output);
-        else if ('error' in output) await api.submitToolError(client, invocationId, output.error);
-        else if (output.attachments?.length) await api.submitToolResult(client, invocationId, output.result, output.attachments);
-        else await api.submitToolResult(client, invocationId, output.result);
+        if (typeof output === 'string') await api.submitToolResult(apiClient(), invocationId, output);
+        else if ('error' in output) await api.submitToolError(apiClient(), invocationId, output.error);
+        else if (output.attachments?.length) await api.submitToolResult(apiClient(), invocationId, output.result, output.attachments);
+        else await api.submitToolResult(apiClient(), invocationId, output.result);
         return;
       } catch (err) {
+        // A retired provider's old client is not used again.
+        if (retired) return;
         if (!isTransient(err) || attempt >= TOOL_RESULT_MAX_ATTEMPTS) {
           console.error(`[AgentSDK] Failed to submit tool result for ${invocationId}:`, err);
           return;
@@ -162,6 +190,7 @@ export function createActions(ctx: ActionsContext): ActionsResult {
   };
 
   const streamChat = async (id: string) => {
+    if (retired) return;
     const generation = ++streamGeneration;
     const existingManager = getStreamManager();
     if (existingManager) {
@@ -174,7 +203,7 @@ export function createActions(ctx: ActionsContext): ActionsResult {
 
     try {
       // Fetch initial chat (fetchChat loads messages separately since Chat.Get no longer preloads them)
-      const chat = await api.fetchChat(client, id);
+      const chat = await api.fetchChat(apiClient(), id);
       // Stopped or switched to another chat while fetching.
       if (generation !== streamGeneration) return;
       if (chat) {
@@ -204,7 +233,7 @@ export function createActions(ctx: ActionsContext): ActionsResult {
     // The API does not replay what the stream missed: the chat as fetched is
     // the source of truth. Messages are merged, so older pages stay loaded.
     const resync = async (): Promise<ChatDTO | null> => {
-      const chat = await api.fetchChat(client, id);
+      const chat = await api.fetchChat(apiClient(), id);
       if (!chat || !isCurrent()) return null;
       for (const message of chat.chat_messages ?? []) {
         updateMessage(message);
@@ -217,7 +246,7 @@ export function createActions(ctx: ActionsContext): ActionsResult {
 
     // Single unified stream with TypedEvents (both Chat and ChatMessage events)
     const manager = new StreamableManager<unknown>({
-      request: api.chatStreamRequest(client, id),
+      request: api.chatStreamRequest(apiClient(), id),
       reconnect: true,
       onRetry: (error, attempt, delayMs) => {
         console.warn(`[AgentSDK] Stream error, reconnecting in ${delayMs}ms (attempt ${attempt}):`, error);
@@ -332,21 +361,29 @@ export function createActions(ctx: ActionsContext): ActionsResult {
    * once the chat is idle; the next sendMessage streams again.
    */
   const pollChat = (id: string, { untilIdle = false }: { untilIdle?: boolean } = {}) => {
+    if (retired) return;
+    // Stopping the poller does not cancel an onData already awaiting its
+    // fetch: a poll whose generation is no longer current (stopped, switched
+    // chat, retired) drops what it fetched.
+    const generation = streamGeneration;
+    const isCurrent = () => !retired && generation === streamGeneration;
     let prevStatus: string | null = null;
 
     const manager = new PollManager<ResourceStatusDTO>({
       pollFunction: async () => {
-        const resp = await client.http.request<ResourceStatusDTO>('get', `/chats/${id}/status`);
+        const resp = await apiClient().http.request<ResourceStatusDTO>('get', `/chats/${id}/status`);
         return resp.data;
       },
       intervalMs: getPollIntervalMs(),
       onData: async (statusData) => {
+        if (!isCurrent()) return;
         if (statusData.status === prevStatus) return;
         prevStatus = statusData.status as string;
 
         // Status changed — fetch chat (fetchChat loads messages)
         try {
-          const chat = await api.fetchChat(client, id);
+          const chat = await api.fetchChat(apiClient(), id);
+          if (!isCurrent()) return;
           if (chat) {
             setChat(chat);
             if (chat.chat_messages) {
@@ -363,6 +400,7 @@ export function createActions(ctx: ActionsContext): ActionsResult {
             }
           }
         } catch (err) {
+          if (!isCurrent()) return;
           console.warn('[AgentSDK] Poll fetch error:', err);
           callbacks.onError?.(err instanceof Error ? err : new Error(String(err)));
         }
@@ -389,6 +427,8 @@ export function createActions(ctx: ActionsContext): ActionsResult {
   };
 
   const stopStream = () => {
+    // The stream ref now belongs to the new client's actions.
+    if (retired) return;
     streamGeneration++;
     const manager = getStreamManager();
     // Clear ref first so onStop callback (from manager.stop) is a no-op
@@ -424,7 +464,7 @@ export function createActions(ctx: ActionsContext): ActionsResult {
       dispatch({ type: 'SET_ERROR', payload: undefined });
 
       try {
-        const result = await api.sendMessage(client, agentConfig, chatId, trimmedText, files);
+        const result = await api.sendMessage(apiClient(), agentConfig, chatId, trimmedText, files);
 
         if (result) {
           const { chatId: newChatId, userMessage } = result;
@@ -458,13 +498,13 @@ export function createActions(ctx: ActionsContext): ActionsResult {
     },
 
     uploadFile: async (file: File) => {
-      return api.uploadFile(client, file);
+      return api.uploadFile(apiClient(), file);
     },
 
     stopGeneration: () => {
       const chatId = getChatId();
       if (chatId) {
-        api.stopChat(client, chatId);
+        api.stopChat(apiClient(), chatId);
       }
     },
 
@@ -481,7 +521,7 @@ export function createActions(ctx: ActionsContext): ActionsResult {
 
     submitToolResult: async (toolInvocationId: string, result: string, attachments?: FileRef[]) => {
       try {
-        await api.submitToolResult(client, toolInvocationId, result, attachments);
+        await api.submitToolResult(apiClient(), toolInvocationId, result, attachments);
       } catch (error) {
         console.error('[AgentSDK] Failed to submit tool result:', error);
         const err = error instanceof Error ? error : new Error('Failed to submit tool result');
@@ -494,7 +534,7 @@ export function createActions(ctx: ActionsContext): ActionsResult {
 
     submitMCPInput: async (toolInvocationId: string, responses: Record<string, ElicitResult>) => {
       try {
-        await api.submitToolResult(client, toolInvocationId, buildMCPInputResult(responses));
+        await api.submitToolResult(apiClient(), toolInvocationId, buildMCPInputResult(responses));
       } catch (error) {
         // A 400 means the answers were rejected and the call is still waiting:
         // the caller shows it next to the form, the connection is fine.
@@ -510,7 +550,7 @@ export function createActions(ctx: ActionsContext): ActionsResult {
 
     approveTool: async (toolInvocationId: string) => {
       try {
-        await api.resolveInterrupt(client, await approvalInterruptId(toolInvocationId), 'allow');
+        await api.resolveInterrupt(apiClient(), await approvalInterruptId(toolInvocationId), 'allow');
       } catch (error) {
         console.error('[AgentSDK] Failed to approve tool:', error);
         const err = error instanceof Error ? error : new Error('Failed to approve tool');
@@ -523,7 +563,7 @@ export function createActions(ctx: ActionsContext): ActionsResult {
 
     rejectTool: async (toolInvocationId: string, reason?: string) => {
       try {
-        await api.resolveInterrupt(client, await approvalInterruptId(toolInvocationId), 'deny', reason);
+        await api.resolveInterrupt(apiClient(), await approvalInterruptId(toolInvocationId), 'deny', reason);
       } catch (error) {
         console.error('[AgentSDK] Failed to reject tool:', error);
         const err = error instanceof Error ? error : new Error('Failed to reject tool');
@@ -537,13 +577,13 @@ export function createActions(ctx: ActionsContext): ActionsResult {
     getAlwaysAllowOptions: async (toolInvocationId: string) => {
       const chatId = getChatId();
       if (!chatId) return null;
-      return api.getAlwaysAllowOptions(client, chatId, toolInvocationId);
+      return api.getAlwaysAllowOptions(apiClient(), chatId, toolInvocationId);
     },
 
     explainTool: async (toolInvocationId: string) => {
       const chatId = getChatId();
       if (!chatId) throw new Error('Cannot explain a tool call without a chat');
-      return api.explainTool(client, chatId, toolInvocationId);
+      return api.explainTool(apiClient(), chatId, toolInvocationId);
     },
 
     alwaysAllowTool: async (toolInvocationId: string, choice?: AlwaysAllowChoice | string) => {
@@ -558,7 +598,7 @@ export function createActions(ctx: ActionsContext): ActionsResult {
       // tool from the call, so it only means "the default option".
       const option = typeof choice === 'string' ? undefined : choice?.option;
       try {
-        return await api.alwaysAllowTool(client, chatId, toolInvocationId, option);
+        return await api.alwaysAllowTool(apiClient(), chatId, toolInvocationId, option);
       } catch (error) {
         // 409: the option is stale (the rules changed since it was read);
         // 400: nothing can be always-allowed here. The call is still
@@ -583,7 +623,7 @@ export function createActions(ctx: ActionsContext): ActionsResult {
       }
 
       try {
-        dispatch({ type: 'MERGE_CHAT_SETTINGS', payload: await api.updateChatSettings(client, chatId, settings) });
+        dispatch({ type: 'MERGE_CHAT_SETTINGS', payload: await api.updateChatSettings(apiClient(), chatId, settings) });
       } catch (error) {
         console.error('[AgentSDK] Failed to change chat settings:', error);
         const err = error instanceof Error ? error : new Error('Failed to change chat settings');
@@ -602,7 +642,7 @@ export function createActions(ctx: ActionsContext): ActionsResult {
       }
 
       try {
-        dispatch({ type: 'MERGE_CHAT_AGENT', payload: await api.setAgent(client, chatId, agentRef) });
+        dispatch({ type: 'MERGE_CHAT_AGENT', payload: await api.setAgent(apiClient(), chatId, agentRef) });
       } catch (error) {
         console.error('[AgentSDK] Failed to switch the agent:', error);
         const err = error instanceof Error ? error : new Error('Failed to switch the agent');
@@ -614,7 +654,7 @@ export function createActions(ctx: ActionsContext): ActionsResult {
 
     cancelMessage: async (messageId: string) => {
       try {
-        await api.cancelMessage(client, messageId);
+        await api.cancelMessage(apiClient(), messageId);
       } catch (error) {
         console.error('[AgentSDK] Failed to cancel message:', error);
         const err = error instanceof Error ? error : new Error('Failed to cancel message');
@@ -626,7 +666,7 @@ export function createActions(ctx: ActionsContext): ActionsResult {
 
     resolveInterrupt: async (interruptId: string, decision: 'allow' | 'deny') => {
       try {
-        await api.resolveInterrupt(client, interruptId, decision);
+        await api.resolveInterrupt(apiClient(), interruptId, decision);
       } catch (error) {
         console.error('[AgentSDK] Failed to resolve interrupt:', error);
         const err = error instanceof Error ? error : new Error('Failed to resolve interrupt');
@@ -637,14 +677,14 @@ export function createActions(ctx: ActionsContext): ActionsResult {
       }
     },
 
-    listRunInterrupts: (runId: string) => api.listRunInterrupts(client, runId),
+    listRunInterrupts: (runId: string) => api.listRunInterrupts(apiClient(), runId),
 
     loadOlderMessages: async () => {
       const chatId = getChatId();
       const cursor = getState().messageCursor;
       if (!chatId || !cursor) return false;
 
-      const page = await api.fetchMessagesPage(client, chatId, { cursor });
+      const page = await api.fetchMessagesPage(apiClient(), chatId, { cursor });
       if (page.items.length > 0) {
         dispatch({
           type: 'PREPEND_MESSAGES',
@@ -678,7 +718,17 @@ export function createActions(ctx: ActionsContext): ActionsResult {
     },
   };
 
-  return { publicActions, internalActions };
+  return {
+    publicActions,
+    internalActions,
+    retire: () => {
+      stopStream();
+      retired = true;
+    },
+    activate: () => {
+      retired = false;
+    },
+  };
 }
 
 /** Actions and the context they were created with. */

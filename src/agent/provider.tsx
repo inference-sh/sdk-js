@@ -133,7 +133,18 @@ export function AgentChatProvider({
   // gets new ones and the old client is not used again.
   const actionsResultRef = useRef<BoundActions | null>(null);
   actionsResultRef.current = actionsFor(actionsResultRef.current, actionsContext);
-  const { publicActions, internalActions } = actionsResultRef.current.result;
+  const { publicActions, internalActions, retire, activate } = actionsResultRef.current.result;
+
+  // Retire the actions on unmount and when the client is replaced: the stream
+  // was opened with the old client's credentials, and anything the old client
+  // still has in flight (a poll fetch, a send) must not land in this state.
+  // Declared before every effect that uses the actions: a StrictMode or
+  // <Activity> remount re-runs effects in order, and the actions retired by
+  // its unmount must be active again before the chatId effect streams.
+  useEffect(() => {
+    activate();
+    return retire;
+  }, [activate, retire]);
 
   // Fetch agent info for template configs (example_prompts, description)
   const agentRef = isTemplateConfig(agentConfig) ? agentConfig.agent : null;
@@ -152,14 +163,6 @@ export function AgentChatProvider({
       internalActions.setChatId(chatId);
     }
   }, [chatId, state.chatId, internalActions]);
-
-  // Cleanup on unmount, and when the client is replaced: the stream was
-  // opened with the old client's credentials.
-  useEffect(() => {
-    return () => {
-      internalActions.stopStream();
-    };
-  }, [internalActions]);
 
   // A replaced client reopens the open chat with its own credentials.
   const streamingActionsRef = useRef(internalActions);

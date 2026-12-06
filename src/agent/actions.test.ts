@@ -1490,6 +1490,136 @@ describe('createActions', () => {
     });
   });
 
+  // The provider retires its actions when its client is replaced (another key,
+  // another account) or it unmounts. Work the old client still has in flight
+  // must not land in the state now shown for the new client.
+  describe('retire', () => {
+    const lateChat = {
+      id: 'chat-full-id-123',
+      status: ChatStatusIdle,
+      chat_messages: [makeMessage({ content: 'previous account data' })],
+    } as unknown as ChatDTO;
+
+    function deferFetchChat(): (chat: ChatDTO) => void {
+      let resolve!: (chat: ChatDTO) => void;
+      mockAgentApi.fetchChat.mockImplementationOnce(() => new Promise<ChatDTO>((r) => { resolve = r; }));
+      return (chat) => resolve(chat);
+    }
+
+    it('drops a poll fetch that lands after the client was replaced', async () => {
+      const onStatusChange = jest.fn();
+      const onError = jest.fn();
+      const { ctx, dispatch, setStreamManager } = createTestContext({
+        getStreamEnabled: () => false,
+        callbacks: { onStatusChange, onError },
+      });
+      const { internalActions, retire } = createActions(ctx);
+
+      internalActions.streamChat('chat-full-id-123');
+      await flush();
+      expect(pollInstances).toHaveLength(1);
+
+      const resolveFetch = deferFetchChat();
+      const pending = pollInstances[0].options.onData?.({ status: ChatStatusBusy });
+      retire();
+      dispatch.mockClear();
+      onStatusChange.mockClear();
+      setStreamManager.mockClear();
+
+      resolveFetch(lateChat);
+      await pending;
+      await flush();
+
+      expect(dispatch).not.toHaveBeenCalled();
+      expect(onStatusChange).not.toHaveBeenCalled();
+      expect(onError).not.toHaveBeenCalled();
+      expect(setStreamManager).not.toHaveBeenCalled();
+    });
+
+    it('drops a poll fetch that lands after the stream was stopped', async () => {
+      const { ctx, dispatch } = createTestContext({ getStreamEnabled: () => false });
+      const { internalActions } = createActions(ctx);
+
+      internalActions.streamChat('chat-full-id-123');
+      await flush();
+
+      const resolveFetch = deferFetchChat();
+      const pending = pollInstances[0].options.onData?.({ status: ChatStatusBusy });
+      internalActions.stopStream();
+      dispatch.mockClear();
+
+      resolveFetch(lateChat);
+      await pending;
+
+      expect(dispatch).not.toHaveBeenCalled();
+    });
+
+    it('drops a send that lands after the client was replaced and opens no stream', async () => {
+      const onChatCreated = jest.fn();
+      const { ctx, dispatch, setStreamManager } = createTestContext({
+        getChatId: () => null,
+        callbacks: { onChatCreated },
+      });
+      const { publicActions, retire } = createActions(ctx);
+
+      let resolveSend!: (v: Awaited<ReturnType<typeof agentApi.sendMessage>>) => void;
+      mockAgentApi.sendMessage.mockImplementationOnce(() => new Promise((r) => { resolveSend = r; }));
+      const pending = publicActions.sendMessage('hi');
+      retire();
+      dispatch.mockClear();
+      setStreamManager.mockClear();
+
+      resolveSend({ chatId: 'chat-new', userMessage: makeMessage({ id: 'u1', role: 'user' }) });
+      await pending;
+      await flush();
+
+      expect(dispatch).not.toHaveBeenCalled();
+      expect(onChatCreated).not.toHaveBeenCalled();
+      expect(setStreamManager).not.toHaveBeenCalled();
+      expect(StreamableManager).not.toHaveBeenCalled();
+      expect(mockAgentApi.fetchChat).not.toHaveBeenCalled();
+    });
+
+    it('refuses API calls through retired actions instead of using the old client', async () => {
+      const { ctx } = createTestContext();
+      const { publicActions, retire } = createActions(ctx);
+      retire();
+
+      await expect(publicActions.uploadFile(new File(['x'], 'x.txt'))).rejects.toThrow(/replaced client/);
+      expect(mockAgentApi.uploadFile).not.toHaveBeenCalled();
+      expect(() => publicActions.listRunInterrupts('run-1')).toThrow(/replaced client/);
+      expect(mockAgentApi.listRunInterrupts).not.toHaveBeenCalled();
+    });
+
+    it('leaves the stream ref to the new actions', () => {
+      const { ctx, setStreamManager } = createTestContext();
+      const { internalActions, retire } = createActions(ctx);
+      retire();
+      // The new client's actions own the shared ref now.
+      const newManager = { start: jest.fn(), stop: jest.fn() };
+      ctx.setStreamManager(newManager as unknown as UpdateManager);
+      setStreamManager.mockClear();
+
+      internalActions.stopStream();
+      internalActions.streamChat('chat-full-id-123');
+
+      expect(newManager.stop).not.toHaveBeenCalled();
+      expect(setStreamManager).not.toHaveBeenCalled();
+      expect(StreamableManager).not.toHaveBeenCalled();
+    });
+
+    it('works again after activate (a StrictMode remount of the same actions)', async () => {
+      const { ctx } = createTestContext();
+      const { publicActions, retire, activate } = createActions(ctx);
+      retire();
+      activate();
+      const file = new File(['x'], 'x.txt');
+
+      await publicActions.uploadFile(file);
+      expect(mockAgentApi.uploadFile).toHaveBeenLastCalledWith(ctx.client, file);
+    });
+  });
+
   describe('pollChat', () => {
     it('should dispatch streaming status when the poll manager starts', async () => {
       const onStatusChange = jest.fn();

@@ -5,7 +5,7 @@ module.exports = {
   // eventsource >=5 ships ESM only; ts-jest emits CommonJS, so let it
   // transform that package instead of requiring the ESM entry as-is.
   transform: {
-    '^.+\\.[tj]s$': ['ts-jest', { tsconfig: { allowJs: true, module: 'commonjs' } }],
+    '^.+\\.[tj]sx?$': ['ts-jest', { tsconfig: { allowJs: true, module: 'commonjs', jsx: 'react-jsx' } }],
   },
   transformIgnorePatterns: ['/node_modules/(?!(?:\\.pnpm/)?eventsource@?)'],
   roots: ['<rootDir>/src'],

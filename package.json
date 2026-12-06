@@ -97,12 +97,13 @@
     "eventsource": "^5.1.1"
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
     "@sveltejs/kit": "^3.1.1",
     "@types/express": "^5.0.0",
     "@types/jest": "^30.0.0",
     "@types/node": "^26.1.1",
     "@types/react": "^19.1.12",
-    "@eslint/js": "^10.0.1",
+    "@types/react-test-renderer": "19.3.1",
     "@typescript-eslint/eslint-plugin": "^8.72.1",
     "@typescript-eslint/parser": "^8.72.1",
     "eslint": "^10.10.0",
@@ -113,6 +114,7 @@
     "next": "^16.4.5",
     "prettier": "^3.6.2",
     "react": "^19.2.3",
+    "react-test-renderer": "19.3.1",
     "rimraf": "^6.0.1",
     "svelte": "^5.55.7",
     "ts-jest": "^29.2.5",
