@@ -3,7 +3,7 @@ import { CredentialsAPI } from './credentials.js';
 import {
   CredentialGrantCredentials,
   CredentialGrantToken,
-  CredentialProviderGoogleSA,
+  CredentialProviderGCP,
   CredentialScopeTeam,
   CredentialScopeUser,
 } from '../types.js';
@@ -269,7 +269,7 @@ describe('CredentialsAPI', () => {
     const payload = {
       credentials: [
         {
-          slug: CredentialProviderGoogleSA,
+          slug: CredentialProviderGCP,
           secrets: ['GOOGLE_SA_JSON'],
           scopes: ['https://www.googleapis.com/auth/calendar'],
         },
@@ -281,7 +281,7 @@ describe('CredentialsAPI', () => {
         {
           type: 'scope',
           message: 'Missing calendar scope',
-          action: { type: 'add_scopes', provider: CredentialProviderGoogleSA, scopes: ['https://www.googleapis.com/auth/calendar'] },
+          action: { type: 'add_scopes', provider: CredentialProviderGCP, scopes: ['https://www.googleapis.com/auth/calendar'] },
         },
       ],
     };

@@ -24,6 +24,12 @@ export interface InternalToolsConfig {
   knowledge?: boolean;
   wait?: boolean;
   /**
+   * Jobs lets the agent start sub-agents as background jobs (the
+   * background argument of its agent tools) and gives it job_list and
+   * job_stop. Opt-in.
+   */
+  jobs?: boolean;
+  /**
    * Credentials offers credentials_search and credentials_ask: the agent
    * reads which logins the person running it has, finds a provider, and
    * asks them to connect one in the chat. Opt-in.
@@ -1056,6 +1062,15 @@ export interface CredentialConnectRequest {
   scopes?: string[];
   api_key?: string;
   metadata?: { [key: string]: any};
+  /**
+   * Fields are the method's login fields (CredentialMethodDTO.Fields
+   * marked login), by key: the settings the provider verifies and keeps
+   * on the login's row (a GCP project's id, number and service account).
+   * Given again while the login is connected, they replace its settings
+   * after the same verification: a setting is changed by editing the
+   * login. Never saved as secrets.
+   */
+  fields?: { [key: string]: string};
   /**
    * ConnectionScope is who the resulting credential belongs to:
    * "user" (just me) or "team" (shared with the team — requires team
@@ -2912,6 +2927,21 @@ export interface ChatDTO extends BaseModelDTO, PermissionModelDTO, ProjectModelD
    * subagent or branch. GET /chats filters on it.
    */
   origin: ChatOrigin;
+  /**
+   * LastMessage is the start of the latest text a person or the agent
+   * wrote in the chat, for a chat list. Absent until the chat has one.
+   */
+  last_message?: ChatLastMessageDTO;
+}
+/**
+ * ChatLastMessageDTO is a chat's latest message as a chat list shows it:
+ * who wrote it (user or assistant), the start of its text on one line, and
+ * when it was written.
+ */
+export interface ChatLastMessageDTO {
+  role: ChatMessageRole;
+  text: string;
+  created_at: string /* RFC3339 */;
 }
 /**
  * ChatMessageDTO for API responses
@@ -3307,6 +3337,13 @@ export interface CredentialDTO extends BaseModelDTO, PermissionModelDTO {
    * its keys are set) and on the admin provider tree.
    */
   secrets?: CredentialSecretRef[];
+  /**
+   * Fields are the login's own settings (SecretFieldConfig.Login) as its
+   * provider reads them off the row, by field key: what the form that
+   * edits them starts from. Filled on a config's logins the caller's
+   * workspace holds; never on a managed view, never a secret.
+   */
+  fields?: { [key: string]: string};
 }
 /**
  * CredentialHosts are where a credential's keys go: the host fields of its
@@ -3408,7 +3445,13 @@ export interface CredentialConfigDTO {
   instructions?: string;
   docs_url?: string;
   secret_fields?: SecretFieldConfig[];
-  allows_byok: boolean;
+  /**
+   * PlatformProvided: the platform supplies this provider (a connected
+   * api_key login or OAuth app of its own), so a team's own credential of
+   * it is BYOK and needs feature:byok. False for a provider the platform
+   * supplies nothing for, an MCP server's provider and custom.
+   */
+  platform_provided: boolean;
   /**
    * ExpiresAfterDays is how long a saved key lasts, in days: a key counts
    * as expired that long after it is saved (its credential's expires_at).
@@ -3526,6 +3569,13 @@ export interface SecretFieldConfig {
    * setting the form may show as typed.
    */
   plain?: boolean;
+  /**
+   * Login: the value is a setting of the login itself (a GCP project's
+   * id): given with the connect (CredentialConnectRequest.Fields),
+   * verified by the provider and kept on the login's row, its one copy;
+   * never saved as a secret. A login field is plain.
+   */
+  login?: boolean;
   /**
    * Pattern is the method field's pattern (shared.SecretField.Pattern).
    */
@@ -8691,6 +8741,15 @@ export interface AuthMethod {
    */
   token_params?: { [key: string]: { [key: string]: string}};
   /**
+   * ExchangeGrant is a grant the token a code buys is traded for at once,
+   * at the token endpoint, for a server whose sign-in hands out a token
+   * that lasts hours and no refresh token (Meta's fb_exchange_token: a
+   * 1-2 hour token for a 60-day one). Its fields are
+   * TokenParams[ExchangeGrant], which read the first answer as
+   * {{token.access_token}}. The login keeps the second token. Empty = none.
+   */
+  exchange_grant?: string;
+  /**
    * Headers go on every request to the provider (User-Agent for Reddit,
    * Notion-Version); values are templates ({{client_id}} for Twitch's
    * Client-Id).
@@ -9107,6 +9166,12 @@ export interface ChatBackgroundEvent {
    * ToolInvocationID is the tool call that started it.
    */
   tool_invocation_id?: string;
+  /**
+   * AgentJobID is set when the work was a background job the agent
+   * started here (models.AgentJob), not work a harness left running;
+   * TaskID then carries the same id.
+   */
+  agent_job_id?: string;
 }
 /**
  * RunEndReason is why a run that completed ended the way it did, when its
@@ -10358,7 +10423,6 @@ export const ContentUnrated: ContentRating = "unrated";
  */
 export type CredentialProvider =
   | "google"
-  | "google-sa"
   | "slack"
   | "notion"
   | "github"
@@ -10373,10 +10437,6 @@ export type CredentialProvider =
  * Credential.Provider is a plain string; cast with string(...) when assigning.
  */
 export const CredentialProviderGoogle: CredentialProvider = "google";
-/**
- * Credential.Provider is a plain string; cast with string(...) when assigning.
- */
-export const CredentialProviderGoogleSA: CredentialProvider = "google-sa";
 /**
  * Credential.Provider is a plain string; cast with string(...) when assigning.
  */

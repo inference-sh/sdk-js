@@ -24,7 +24,7 @@ import {
   ToolTypeHTTP,
   ToolTypeMCP,
   CredentialProviderGoogle,
-  CredentialProviderGoogleSA,
+  CredentialProviderGCP,
 } from './types.js';
 
 describe('Schema Helpers', () => {
@@ -372,7 +372,7 @@ describe('HTTPToolBuilder (httpTool)', () => {
     const t = httpTool('calendar_read', 'https://api.example.com/calendar')
       // Legacy callers may still pass old keys at runtime after upgrading.
       .auth({
-        integration: CredentialProviderGoogleSA,
+        integration: CredentialProviderGCP,
         integrationId: 'sa-int-1',
       } as never)
       .build();

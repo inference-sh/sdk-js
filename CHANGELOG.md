@@ -7,7 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.49.0] - 2026-12-07
+
+Types from go/models v0.8.222 (api dev e5bbb7722, api-v1715).
+
 ### Added
+- `Sandbox` handle: `Sandbox.create/get/list` (`INFERENCE_API_KEY`, or a client passed last); `sb.run(cmd, { cwd, env, timeout, stdin, background })` returns a `Result` (`stdout`, `stderr`, `exitCode`, `ok`, `timedOut`, `check()`), or with `background` a `Process` (`output()`, `kill()`, `wait()`); `sb.files.{read, readText, write, list, delete}`; `stop/start/delete/refresh`; `await using` stops it. `SandboxError` family; `CommandError` carries the `Result`.
+- `SandboxesAPI.startExec`, `getExec`, `execOutput`, `killExec` and an exec `stdin` option.
+- `sandboxes.stop(id, { force })` and `StopSandboxRequest`: `force` stops the box at once; a plain stop takes no new commands and lets running ones finish (up to 2 minutes).
+- Types: agent jobs (`agent_job_id`, `jobs`), chat `last_message` (`ChatLastMessageDTO`), login `fields`, `exchange_grant`, `platform_provided`, `ErrorCodeSSORequired` (`sso_required`), `ErrorCodeVersionNotReviewed` (`version_not_reviewed`).
 - `ErrorCodePaymentDeclined` (`payment_declined`, 400): the cardholder's bank declined a saved-card charge; the message carries the bank's reason (api-v1670).
 - Agent config and version `vault`: the agent's vault, by id or name.
 - `sandboxes.waitExec(runId, { timeoutMs })`: poll a run until it ends; `SandboxesAPI.pollFirstMs` (300) and `pollMaxMs` (2000) set the backoff.
@@ -20,7 +28,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Sandbox.run` starts the command and follows it (`Process.wait`), polling with the same backoff.
 
 ### Removed
+- `CredentialProviderGoogleSA` (`google-sa`): the service-account provider is retired; a GCP login (`CredentialProviderGCP`) replaces it.
 - The HTTP client no longer turns a problem body under a 200 into an error (it existed only for held requests).
+
+### Fixed
+- `AgentChatProvider`: when its client is replaced, the old client's in-flight polls, sends and retries no longer write into the state shown with the new client or call the API as the old client.
 
 ## [0.46.0] - 2026-12-01
 
