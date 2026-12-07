@@ -1554,6 +1554,30 @@ describe('createActions', () => {
       expect(dispatch).not.toHaveBeenCalled();
     });
 
+    it('drops a poll fetch that lands after switching to another chat', async () => {
+      const { ctx, dispatch } = createTestContext({
+        getStreamEnabled: () => false,
+        getChatId: () => 'chat-a',
+      });
+      const { internalActions } = createActions(ctx);
+
+      internalActions.streamChat('chat-a');
+      await flush();
+      expect(pollInstances).toHaveLength(1);
+
+      const resolveFetch = deferFetchChat();
+      const pending = pollInstances[0].options.onData?.({ status: ChatStatusBusy });
+      internalActions.setChatId('chat-b');
+      await flush();
+      dispatch.mockClear();
+
+      resolveFetch(lateChat);
+      await pending;
+      await flush();
+
+      expect(dispatch).not.toHaveBeenCalled();
+    });
+
     it('drops a send that lands after the client was replaced and opens no stream', async () => {
       const onChatCreated = jest.fn();
       const { ctx, dispatch, setStreamManager } = createTestContext({
