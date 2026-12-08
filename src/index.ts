@@ -77,7 +77,7 @@ export type {
   SandboxLimits,
   StopSandboxOptions,
 } from './api/sandboxes.js';
-export { Sandbox, SandboxFiles, Process, SandboxError, CommandError } from './api/sandbox.js';
+export { Sandbox, SandboxFiles, SandboxCredentials, Process, SandboxError, CommandError } from './api/sandbox.js';
 export type {
   Result,
   OutputChunk,

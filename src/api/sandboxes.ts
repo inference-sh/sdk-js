@@ -6,9 +6,11 @@ import {
   CreateSandboxRequest,
   CursorListRequest,
   CursorListResponse,
+  EgressGrantDTO,
   EnforcementMode,
   EntitlementType,
   FileDTO as File,
+  SandboxCredential,
   SandboxDTO,
 } from '../types.js';
 
@@ -518,6 +520,46 @@ export class SandboxesAPI {
     } finally {
       await this.files.delete(file.id).catch(() => undefined);
     }
+  }
+
+  /**
+   * The sandbox's logins (its egress grants): each provider, its mode and
+   * state. An asked grant carries `interrupt_id`, the owner's open ask.
+   */
+  async listGrants(id: string): Promise<Response<EgressGrantDTO[]>> {
+    return this.http.request<EgressGrantDTO[]>('get', `/sandboxes/${encodeURIComponent(id)}/grants`);
+  }
+
+  /**
+   * Add logins to a sandbox made already, in the shape create takes
+   * (`[{ slug: 'github-app', mode: 'ask' }]`). Owner only. A running box
+   * gets them without a restart. Answers the sandbox's grants of them.
+   */
+  async addGrants(id: string, credentials: SandboxCredential[]): Promise<Response<EgressGrantDTO[]>> {
+    return this.http.request<EgressGrantDTO[]>('post', `/sandboxes/${encodeURIComponent(id)}/grants`, {
+      data: { credentials },
+    });
+  }
+
+  /** Take a provider's login (its slug) away from a sandbox. Owner only. Answers the ended grant. */
+  async revokeGrant(id: string, provider: string): Promise<Response<EgressGrantDTO>> {
+    return this.http.request<EgressGrantDTO>(
+      'delete',
+      `/sandboxes/${encodeURIComponent(id)}/grants/${encodeURIComponent(provider)}`
+    );
+  }
+
+  /**
+   * Ask the sandbox's owner for a provider's login. Only with the
+   * sandbox's own token (from inside the box); it never grants. Answers the
+   * grant: allowed when the box has the login already, asked (with
+   * `interrupt_id`) while the owner decides. Asking again while an ask is
+   * open answers the same one.
+   */
+  async requestGrant(id: string, provider: string): Promise<Response<EgressGrantDTO>> {
+    return this.http.request<EgressGrantDTO>('post', `/sandboxes/${encodeURIComponent(id)}/grants/requests`, {
+      data: { provider },
+    });
   }
 
   /** What the team may run now, and the sizes one sandbox may ask for. */

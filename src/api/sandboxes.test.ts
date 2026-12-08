@@ -463,4 +463,44 @@ describe('SandboxesAPI exec, files, limits', () => {
     expect(res.data.limits.find((l) => l.resource === 'sandbox_vcpus')?.unlimited).toBe(true);
     expect(mockFetch.mock.calls[0][0]).toBe('https://api.test/sandboxes/limits');
   });
+
+  describe('grants', () => {
+    const grant = { id: 'g1', provider: 'github-app', mode: 'ask', state: 'asked', interrupt_id: 'int1' };
+
+    it('lists grants with GET /sandboxes/{id}/grants', async () => {
+      mockJsonResponse({ success: true, data: [grant] });
+      const res = await api().listGrants('sb1');
+      expect(res.data).toEqual([grant]);
+      const [url, init] = lastCall();
+      expect(url).toMatch(/\/sandboxes\/sb1\/grants$/);
+      expect(init.method).toBe('GET');
+    });
+
+    it('adds grants with POST /sandboxes/{id}/grants', async () => {
+      mockJsonResponse({ success: true, data: [grant] });
+      await api().addGrants('sb1', [{ slug: 'github-app', mode: 'ask' }]);
+      const [url, init] = lastCall();
+      expect(url).toMatch(/\/sandboxes\/sb1\/grants$/);
+      expect(init.method).toBe('POST');
+      expect(JSON.parse(init.body as string)).toEqual({ credentials: [{ slug: 'github-app', mode: 'ask' }] });
+    });
+
+    it('revokes a grant with DELETE /sandboxes/{id}/grants/{provider}', async () => {
+      mockJsonResponse({ success: true, data: { ...grant, state: 'revoked' } });
+      await api().revokeGrant('sb1', 'github-app');
+      const [url, init] = lastCall();
+      expect(url).toMatch(/\/sandboxes\/sb1\/grants\/github-app$/);
+      expect(init.method).toBe('DELETE');
+    });
+
+    it('requests a grant with POST /sandboxes/{id}/grants/requests', async () => {
+      mockJsonResponse({ success: true, data: grant });
+      const res = await api().requestGrant('sb1', 'gcp');
+      expect(res.data.interrupt_id).toBe('int1');
+      const [url, init] = lastCall();
+      expect(url).toMatch(/\/sandboxes\/sb1\/grants\/requests$/);
+      expect(init.method).toBe('POST');
+      expect(JSON.parse(init.body as string)).toEqual({ provider: 'gcp' });
+    });
+  });
 });

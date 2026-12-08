@@ -340,6 +340,57 @@ describe('Sandbox', () => {
     });
   });
 
+  describe('credentials', () => {
+    const grant = { id: 'g1', provider: 'github-app', mode: 'auto', state: 'allowed' };
+
+    it('lists the grants', async () => {
+      const sb = await handle();
+      ok([grant]);
+      expect(await sb.credentials.list()).toEqual([grant]);
+      expect(call(0)[0]).toBe('https://api.test/sandboxes/sb1/grants');
+      expect(call(0)[1].method).toBe('GET');
+    });
+
+    it('adds slugs and { slug, mode } as create takes them', async () => {
+      const sb = await handle();
+      ok([grant]);
+      await sb.credentials.add('github-app', { slug: 'gcp', mode: 'ask' });
+      expect(call(0)[0]).toBe('https://api.test/sandboxes/sb1/grants');
+      expect(call(0)[1].method).toBe('POST');
+      expect(body(0)).toEqual({ credentials: [{ slug: 'github-app' }, { slug: 'gcp', mode: 'ask' }] });
+    });
+
+    it('add with nothing is refused before any call', async () => {
+      const sb = await handle();
+      await expect(sb.credentials.add()).rejects.toBeInstanceOf(SandboxError);
+      expect(mockFetch).not.toHaveBeenCalled();
+    });
+
+    it('revokes a provider', async () => {
+      const sb = await handle();
+      ok({ ...grant, state: 'revoked' });
+      expect((await sb.credentials.revoke('github-app')).state).toBe('revoked');
+      expect(call(0)[0]).toBe('https://api.test/sandboxes/sb1/grants/github-app');
+      expect(call(0)[1].method).toBe('DELETE');
+    });
+
+    it('requests a provider from the owner', async () => {
+      const sb = await handle();
+      ok({ ...grant, provider: 'gcp', state: 'asked', interrupt_id: 'int1' });
+      expect((await sb.credentials.request('gcp')).interrupt_id).toBe('int1');
+      expect(call(0)[0]).toBe('https://api.test/sandboxes/sb1/grants/requests');
+      expect(body(0)).toEqual({ provider: 'gcp' });
+    });
+
+    it('a refusal is a SandboxError with the status', async () => {
+      const sb = await handle();
+      fail(403, 'only the owner adds logins');
+      const err = await sb.credentials.add('gcp').catch((e) => e);
+      expect(err).toBeInstanceOf(SandboxError);
+      expect(err.statusCode).toBe(403);
+    });
+  });
+
   describe('files', () => {
     it('writes text through storage', async () => {
       const sb = await handle();
