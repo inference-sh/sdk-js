@@ -3,6 +3,7 @@ import type { Response } from '../http/response.js';
 import { InferenceError } from '../http/errors.js';
 import { base64ToBytes, type FilesAPI } from './files.js';
 import {
+  AddSandboxGrantsRequest,
   CreateSandboxRequest,
   CursorListRequest,
   CursorListResponse,
@@ -12,6 +13,7 @@ import {
   FileDTO as File,
   SandboxCredential,
   SandboxDTO,
+  SandboxGrantRequestBody,
 } from '../types.js';
 
 // TODO(models): use the generated types once the models release carries them.
@@ -537,7 +539,7 @@ export class SandboxesAPI {
    */
   async addGrants(id: string, credentials: SandboxCredential[]): Promise<Response<EgressGrantDTO[]>> {
     return this.http.request<EgressGrantDTO[]>('post', `/sandboxes/${encodeURIComponent(id)}/grants`, {
-      data: { credentials },
+      data: { credentials } satisfies AddSandboxGrantsRequest,
     });
   }
 
@@ -558,7 +560,7 @@ export class SandboxesAPI {
    */
   async requestGrant(id: string, provider: string): Promise<Response<EgressGrantDTO>> {
     return this.http.request<EgressGrantDTO>('post', `/sandboxes/${encodeURIComponent(id)}/grants/requests`, {
-      data: { provider },
+      data: { provider } satisfies SandboxGrantRequestBody,
     });
   }
 
