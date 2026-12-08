@@ -1,6 +1,13 @@
 import { HttpClient } from '../http/client.js';
 import { InferenceError } from '../http/errors.js';
-import type { CreateSandboxRequest, CursorListRequest, SandboxDTO, SandboxStatus } from '../types.js';
+import type {
+  CreateSandboxRequest,
+  CursorListRequest,
+  EgressGrantDTO,
+  SandboxCredential,
+  SandboxDTO,
+  SandboxStatus,
+} from '../types.js';
 import { base64ToBytes, FilesAPI } from './files.js';
 import {
   EXEC_OUTPUT_PAGE,
@@ -332,6 +339,48 @@ export class SandboxFiles {
 }
 
 /**
+ * The sandbox's logins (its egress grants). The owner adds and revokes
+ * them; the box itself can only ask for one ({@link request}). None of
+ * these wait for the sandbox to run.
+ */
+export class SandboxCredentials {
+  /** @internal */
+  constructor(private readonly sandbox: Sandbox, private readonly api: SandboxesAPI) {}
+
+  /** Every grant: provider, mode, state; an asked one carries `interrupt_id`. */
+  async list(): Promise<EgressGrantDTO[]> {
+    return call('listing logins', async () => (await this.api.listGrants(this.sandbox.id)).data ?? []);
+  }
+
+  /**
+   * Add logins, in the shape create takes: a provider slug, or
+   * `{ slug, mode }` (`mode: 'ask'` gives it on first use, once approved).
+   * A running box gets them without a restart. Owner only.
+   */
+  async add(...credentials: (string | SandboxCredential)[]): Promise<EgressGrantDTO[]> {
+    const list = credentials.map((c) => (typeof c === 'string' ? { slug: c } : c));
+    if (list.length === 0) {
+      throw new SandboxError('add needs a login: a provider slug or { slug, mode }');
+    }
+    return call('adding logins', async () => (await this.api.addGrants(this.sandbox.id, list)).data ?? []);
+  }
+
+  /** Take a provider's login away from the sandbox. Owner only. */
+  async revoke(provider: string): Promise<EgressGrantDTO> {
+    return call(`revoking ${provider}`, async () => (await this.api.revokeGrant(this.sandbox.id, provider)).data);
+  }
+
+  /**
+   * Ask the owner for a provider's login. Works only with the sandbox's own
+   * token (inside the box); it never grants. The answer is asked (with
+   * `interrupt_id`) while the owner decides, allowed if the box has it.
+   */
+  async request(provider: string): Promise<EgressGrantDTO> {
+    return call(`requesting ${provider}`, async () => (await this.api.requestGrant(this.sandbox.id, provider)).data);
+  }
+}
+
+/**
  * A sandbox: a box on our engines you run commands on. Make one with
  * {@link Sandbox.create}, find one with {@link Sandbox.get} or
  * {@link Sandbox.list}. Without a client these use INFERENCE_API_KEY.
@@ -347,6 +396,9 @@ export class Sandbox {
   /** Files on the sandbox. */
   readonly files: SandboxFiles;
 
+  /** The sandbox's logins: list, add, revoke, request. */
+  readonly credentials: SandboxCredentials;
+
   private dto: SandboxDTO;
   private keep: boolean;
 
@@ -354,6 +406,7 @@ export class Sandbox {
     this.dto = dto;
     this.keep = keep;
     this.files = new SandboxFiles(this, api);
+    this.credentials = new SandboxCredentials(this, api);
   }
 
   /** Create a sandbox and wait until commands can run on it. */

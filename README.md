@@ -579,8 +579,9 @@ const done = await p.wait(); // Result with the whole output
 - `Sandbox.create({ keep: true })` is not stopped on dispose. Without `await using`, call `sb.stop()` yourself.
 - Failures throw `SandboxError` (`statusCode` when the API refused); `CommandError` carries the `Result`.
 - With an explicit client, pass it last: `Sandbox.create({ name: 'build' }, client)`, `Sandbox.get('build', client)`.
+- Logins (egress grants): `Sandbox.create({ credentials: [{ slug: 'github-app' }] })` gives them at create. On a sandbox made already, the owner calls `sb.credentials.add('github-app', { slug: 'gcp', mode: 'ask' })` (the shape create takes; a running box gets them without a restart), `sb.credentials.list()` and `sb.credentials.revoke('gcp')`. Inside the box, with its own token, `sb.credentials.request('gcp')` asks the owner; it never grants, and the answer carries `interrupt_id` while the owner decides.
 
-The id-based layer is `client.sandboxes` (`create`, `get`, `exec`, `startExec`, `waitExec`, `execOutput`, `killExec`, `readFile`, `writeFile`, `importFile`, `exportFile`, `limits`, ...), returning the API's records. Commands and file transfers run as exec runs that the SDK polls (from 300 ms, backing off to 2 s); no request is held open. A transfer whose run does not exit 0 throws `SandboxTransferError` with the run's stderr.
+The id-based layer is `client.sandboxes` (`create`, `get`, `exec`, `startExec`, `waitExec`, `execOutput`, `killExec`, `readFile`, `writeFile`, `importFile`, `exportFile`, `listGrants`, `addGrants`, `revokeGrant`, `requestGrant`, `limits`, ...), returning the API's records. Commands and file transfers run as exec runs that the SDK polls (from 300 ms, backing off to 2 s); no request is held open. A transfer whose run does not exit 0 throws `SandboxTransferError` with the run's stderr.
 
 ## API Reference
 
