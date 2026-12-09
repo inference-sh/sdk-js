@@ -612,6 +612,21 @@ describe('InternalToolsBuilder (internalTools)', () => {
     expect(config).toEqual({ credentials: false });
   });
 
+  it('enables background jobs (opt-in)', () => {
+    const config = internalTools().jobs().build();
+    expect(config).toEqual({ jobs: true });
+  });
+
+  it('allows explicit disable of background jobs', () => {
+    const config = internalTools().jobs(false).build();
+    expect(config).toEqual({ jobs: false });
+  });
+
+  it('leaves jobs unset in all() and untouched by none()', () => {
+    expect(internalTools().all().build().jobs).toBeUndefined();
+    expect(internalTools().jobs().none().build().jobs).toBe(true);
+  });
+
   it('does not clear opt-in categories when using none()', () => {
     const config = internalTools().knowledge().agent().none().build();
     expect(config).toEqual({

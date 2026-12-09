@@ -457,6 +457,16 @@ class InternalToolsBuilder {
     return this;
   }
 
+  /**
+   * Enable background jobs (opt-in). The agent can start sub-agents with the
+   * background argument of its agent tools, and gets job_list and job_stop.
+   * Not included in all().
+   */
+  jobs(enabled = true): this {
+    this.config.jobs = enabled;
+    return this;
+  }
+
   /** Enable all internal tools */
   all(): this {
     this.config.plan = true;
