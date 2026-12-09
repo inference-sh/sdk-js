@@ -93,6 +93,13 @@ describe('HttpClient', () => {
       expect((err as InferenceError).message).toContain('Invalid request');
     });
 
+    // Sandbox exec polling: a 200 with a still-running result is success, not a problem body.
+    it('should return a 200 JSON body as data without treating it as an error', async () => {
+      const body = { run: { id: 'ex1', status: 'running' }, stdout: '', stderr: '' };
+      mockJsonResponse(body);
+      expect((await client().request('post', '/remotes/rm1/execs')).data).toEqual(body);
+    });
+
     it('should throw RequirementsNotMetException on HTTP 412', async () => {
       mockFetch.mockResolvedValueOnce({
         ok: false,
