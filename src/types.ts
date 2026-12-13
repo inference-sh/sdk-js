@@ -2719,6 +2719,12 @@ export interface BountyProgramDTO extends BaseModelDTO, PermissionModelDTO {
    * once a card is on file.
    */
   requires_payment_method: boolean;
+  /**
+   * RequiresReview holds each claim for staff approval: the claim is
+   * recorded as pending and pays only once approved. Off, every claim
+   * pays at once, including "text" and "none" proof that nothing checks.
+   */
+  requires_review: boolean;
   status: string;
   notice_text: string;
   notice_cooldown_hours: number /* int */;
@@ -2736,7 +2742,22 @@ export interface BountySubmissionDTO extends BaseModelDTO, PermissionModelDTO {
   proof_ref: string;
   agent?: string;
   source?: string;
+  /**
+   * Status is granted (paid), pending (held for staff review, not paid
+   * yet) or rejected (reviewed and refused, never paid).
+   */
+  status: BountyClaimStatus;
+  reviewed_by?: string;
+  reviewed_at?: string /* RFC3339 */;
+  review_note?: string;
 }
+/**
+ * BountyClaimStatus is where a claim stands (BountySubmissionDTO.Status).
+ */
+export type BountyClaimStatus = "granted" | "pending" | "rejected";
+export const BountyClaimGranted: BountyClaimStatus = "granted";
+export const BountyClaimPending: BountyClaimStatus = "pending";
+export const BountyClaimRejected: BountyClaimStatus = "rejected";
 /**
  * SubmitBountyRequest is used to claim a bounty reward. proof_id names the
  * proof the program's proof_type asks for: an app (id or namespace/name) for
@@ -2750,7 +2771,9 @@ export interface SubmitBountyRequest {
   source?: string;
 }
 /**
- * SubmitBountyResponse is returned when claiming a bounty.
+ * SubmitBountyResponse is returned when claiming a bounty. A claim held for
+ * review has submission.status pending and no granted_amount: it pays once
+ * staff approve it.
  */
 export interface SubmitBountyResponse {
   submission: BountySubmissionDTO;
@@ -2798,6 +2821,13 @@ export interface ChatSettingsRequest {
    * cloud, private or private_first.
    */
   infra?: Infra;
+}
+/**
+ * ChatProjectRequest files a chat in a project (POST /chats/{id}/project).
+ * A null or absent ProjectID takes the chat out of its project.
+ */
+export interface ChatProjectRequest {
+  project_id?: string;
 }
 /**
  * ChatSettingsDTO is what POST /chats/{id}/settings answers with: the chat's
@@ -3581,6 +3611,13 @@ export interface SecretFieldConfig {
    * never saved as a secret. A login field is plain.
    */
   login?: boolean;
+  /**
+   * LoginOnly: a login field that is the login's alone (a workload
+   * identity pool's id): kept on its row to mint with, given to no run.
+   * A login field without it reaches every run the login serves, under
+   * its key, as configuration.
+   */
+  login_only?: boolean;
   /**
    * Pattern is the method field's pattern (shared.SecretField.Pattern).
    */
@@ -4830,6 +4867,38 @@ export interface PublishQuarantinedMeta {
   visibility: Visibility;
   reason: PublishQuarantineReason;
   until?: string /* RFC3339 */;
+}
+/**
+ * ExecRunDTO is the API response for one command executed on a host. Output is
+ * not here — it is read separately as ExecRunOutput events from LastSeq.
+ */
+export interface ExecRunDTO extends BaseModelDTO, PermissionModelDTO {
+  remote_id: string;
+  command: string;
+  args: string[];
+  cwd: string;
+  /**
+   * Env names the variables the run was given (NAME, without =value).
+   * Their values are never returned.
+   */
+  env: string[];
+  pty: boolean;
+  timeout_ms: number /* int */;
+  status: ExecRunStatus;
+  exit_code?: number /* int */;
+  error?: string;
+  timed_out: boolean;
+  started_at?: string /* RFC3339 */;
+  ended_at?: string /* RFC3339 */;
+  duration_ms?: number /* int64 */;
+  requested_by: ExecRequestedBy;
+  agent_run_id?: string;
+  last_seq: number /* int */;
+  /**
+   * OutputTruncated: the run printed more than its output budget, and the
+   * chunks past it were not kept.
+   */
+  output_truncated: boolean;
 }
 /**
  * FileMetadata holds probed media metadata cached on File records.
@@ -6772,14 +6841,19 @@ export interface SandboxFileExportRequest {
   path: string;
 }
 /**
- * SandboxFileTransferDTO answers an import or an export: the path on the
- * box, the platform file on the other side (its size is the file's), and,
- * for an export, a short-lived URL that downloads it.
+ * SandboxFileTransferDTO answers an import or an export as soon as it is
+ * started: the path on the box, the platform file on the other side (its
+ * size is the file's), for an export a short-lived URL that downloads it,
+ * and the run that moves the bytes. Follow the run at GET /execs/{id}: the
+ * transfer is done when it has exited 0; any other end failed, with the
+ * reason on its stderr (GET /execs/{id}/output). No run: nothing to move
+ * (an empty file's export), done already.
  */
 export interface SandboxFileTransferDTO {
   path: string;
   file?: FileDTO;
   download_url?: string;
+  run?: ExecRunDTO;
 }
 /**
  * SandboxRange is what a sandbox may ask for of one size: the default
@@ -7530,6 +7604,13 @@ export interface TeamRelationDTO {
   username: string;
   avatar_url: string;
   setup_completed: boolean;
+}
+/**
+ * PinsOrderRequest sets a kind's pins (PUT /pins/{kind}) to IDs, in that
+ * order: it reorders, and pins or unpins in bulk.
+ */
+export interface PinsOrderRequest {
+  ids: string[];
 }
 /**
  * TeamInviteDTO is the public representation of an invite
@@ -8583,10 +8664,12 @@ export interface AuthMethodAppKey {
 }
 /**
  * AuthMethodLookup is a call made after the token exchange, with the new
- * access token as bearer; its decoded response becomes a document root of
- * its name for the identity, metadata and later lookups ({user.email},
- * {resources.0.id}). userinfo_url is shorthand for the lookup named user.
- * URL, body and headers are templates.
+ * access token where Token says; its decoded response becomes a document
+ * root of its name for the identity, metadata and later lookups
+ * ({user.email}, {resources.0.id}). userinfo_url is shorthand for the
+ * lookup named user. URL, body and headers are templates that never read
+ * the token: code puts it on the call as Token says, and sends the call
+ * only to a host the method's token is sent to.
  */
 export interface AuthMethodLookup {
   name: string;
@@ -8599,7 +8682,23 @@ export interface AuthMethodLookup {
   body?: string;
   content_type?: string;
   headers?: { [key: string]: string};
+  /**
+   * Token is how the call carries the access token. Empty = bearer.
+   */
+  token?: AuthMethodLookupToken;
 }
+/**
+ * AuthMethodLookupToken is how a lookup's call carries the access token.
+ */
+export type AuthMethodLookupToken = "bearer" | "bare" | "oauth" | "path";
+export const AuthMethodLookupTokenBearer: AuthMethodLookupToken = "bearer";
+export const AuthMethodLookupTokenBare: AuthMethodLookupToken = "bare";
+export const AuthMethodLookupTokenOAuth: AuthMethodLookupToken = "oauth";
+/**
+ * AuthMethodLookupTokenPath is bearer, and the token as the URL's last
+ * path segment (HubSpot's /oauth/v1/access-tokens/<token>).
+ */
+export const AuthMethodLookupTokenPath: AuthMethodLookupToken = "path";
 /**
  * AuthMethodBot is the provider's bot user, installed by the sign-in into
  * the workspace the person signs in to (Slack's bot scopes on the same
@@ -8896,6 +8995,16 @@ export interface AuthMethod {
    */
   token_response_hook?: string;
   refresh?: AuthMethodRefresh;
+  /**
+   * RefreshNarrows says a refresh naming some of a login's scopes answers
+   * a token for those alone (RFC 6749 §6), and the refresh token stays
+   * good when used: a run that needs fewer scopes than its login holds is
+   * handed such a token (authmethod.Narrower). Google. Not Entra, whose
+   * token holds every scope consented for its resource whatever the
+   * refresh names, nor GitHub's or Slack's OAuth, which take no scope on
+   * a refresh.
+   */
+  refresh_narrows?: boolean;
   revoke?: AuthMethodRevoke;
   /**
    * UserInfoURL is fetched with the new access token; the response is the
@@ -9584,6 +9693,38 @@ export const WorkerStatusInactive: WorkerStatus = "inactive";
 export type WorkerKind = "" | "app";
 export const WorkerKindSlot: WorkerKind = "";
 export const WorkerKindApp: WorkerKind = "app";
+/**
+ * ExecRunStatus is the lifecycle of one command executed on a host (a remote,
+ * or later any compute we own). It follows the process-handle shape of INF-832:
+ * a run is started, streams output as events, and ends — cleanly (exited), by
+ * signal (killed), or was never allowed to run (denied by the host's policy).
+ */
+export type ExecRunStatus =
+  | "queued"
+  | "pending"
+  | "running"
+  | "exited"
+  | "killed"
+  | "denied";
+/**
+ * ExecRunStatusQueued: created and waiting for one of its remote's
+ * running slots (execrun.MaxRunning).
+ */
+export const ExecRunStatusQueued: ExecRunStatus = "queued";
+export const ExecRunStatusPending: ExecRunStatus = "pending";
+export const ExecRunStatusRunning: ExecRunStatus = "running";
+export const ExecRunStatusExited: ExecRunStatus = "exited";
+export const ExecRunStatusKilled: ExecRunStatus = "killed";
+export const ExecRunStatusDenied: ExecRunStatus = "denied";
+/**
+ * ExecRequestedBy records who asked for a run, because the audit answer — what
+ * ran on that machine, at whose request — depends on it. INF-832 requires both
+ * callers meet the same policy wall; this is how the trail tells them apart.
+ */
+export type ExecRequestedBy = "loop" | "agent" | "user";
+export const ExecRequestedByLoop: ExecRequestedBy = "loop";
+export const ExecRequestedByAgent: ExecRequestedBy = "agent";
+export const ExecRequestedByUser: ExecRequestedBy = "user";
 export type FlowRunStatus = number /* int */;
 export const FlowRunStatusUnknown: FlowRunStatus = 0;
 export const FlowRunStatusPending: FlowRunStatus = 1;
