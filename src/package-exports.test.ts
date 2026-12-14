@@ -112,6 +112,11 @@ describe('package export surface', () => {
       expect(main.FilesAPI).toBe(FilesAPI);
     });
 
+    it('exports SandboxTransferError for sandbox import/export failures', () => {
+      expect(main.SandboxTransferError).toEqual(expect.any(Function));
+      expect(new main.SandboxTransferError('failed', '/tmp/x').name).toBe('SandboxTransferError');
+    });
+
     it('exports HttpClient.fetch for StreamRequest wiring (v0.21 http)', () => {
       expect(main.HttpClient).toBeDefined();
       expect(main.createHttpClient).toEqual(expect.any(Function));
@@ -128,6 +133,15 @@ describe('package export surface', () => {
       expect(main.PolicyKindRemoteExec).toBe('RemoteExec');
       expect(main.PolicyKindWebFetch).toBe('WebFetch');
       expect(main.PolicyEffectDeny).toBe('deny');
+    });
+
+    it('exports the Sandbox handle and its error types from the main barrel', () => {
+      expect(main.Sandbox).toEqual(expect.any(Function));
+      expect(main.SandboxFiles).toEqual(expect.any(Function));
+      expect(main.Process).toEqual(expect.any(Function));
+      expect(main.SandboxError).toEqual(expect.any(Function));
+      expect(main.CommandError).toEqual(expect.any(Function));
+      expect(main.SandboxesAPI).toEqual(expect.any(Function));
     });
   });
 
