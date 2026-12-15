@@ -458,9 +458,9 @@ class InternalToolsBuilder {
   }
 
   /**
-   * Enable background jobs (opt-in). The agent's agent tools, app tools and
-   * remote_exec take a background argument, and it gets job_list, job_output,
-   * job_message and job_stop. Not included in all().
+   * Set background jobs, on by default; jobs(false) turns them off. The
+   * agent's agent tools, app tools and remote_exec take a background
+   * argument, and it gets job_list, job_output, job_message and job_stop.
    */
   jobs(enabled = true): this {
     this.config.jobs = enabled;

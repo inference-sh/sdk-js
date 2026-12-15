@@ -612,7 +612,7 @@ describe('InternalToolsBuilder (internalTools)', () => {
     expect(config).toEqual({ credentials: false });
   });
 
-  it('enables background jobs (opt-in)', () => {
+  it('sets background jobs', () => {
     const config = internalTools().jobs().build();
     expect(config).toEqual({ jobs: true });
   });
