@@ -24,9 +24,11 @@ export interface InternalToolsConfig {
   knowledge?: boolean;
   wait?: boolean;
   /**
-   * Jobs lets the agent start sub-agents as background jobs (the
-   * background argument of its agent tools) and gives it job_list and
-   * job_stop. Opt-in.
+   * Jobs lets the agent start a sub-agent, an app run or a remote_exec
+   * command as a background job (the background argument of its agent
+   * tools, app tools and remote_exec) and gives it job_list, job_output,
+   * job_message and job_stop. Only in a chat a person started in the
+   * app, for its top-level agent. On unless set to false.
    */
   jobs?: boolean;
   /**
@@ -1729,7 +1731,7 @@ export interface ScopeDefinition {
   /**
    * SignInOnly: only the account holder's own sign-in (browser session,
    * CLI login) holds it. No API key, workspace key, OAuth token, bound or
-   * grant session can be granted it or pass a check for it.
+   * grant session holds it (an own app's attested token: the account ones).
    */
   sign_in_only?: boolean;
   /**
@@ -1810,7 +1812,7 @@ export interface ScopesResponse {
    * AccountScopes are the account holder's own scopes (approvals,
    * profile and sessions, keys, billing writes) a sign-in may be approved
    * for: the device approval page offers them as their own section. No
-   * key or app is ever granted one.
+   * key is granted one, nor any app but the platform's own (attested).
    */
   account_scopes: ScopeDefinition[];
   /**
@@ -2138,6 +2140,16 @@ export interface AppSandbox {
    * capability on the host.
    */
   user_namespaces?: boolean;
+  /**
+   * RunsUserCode declares that the app runs code its caller supplies
+   * (python-executor, shell). Such code could change what the app's
+   * shared dirs hold for the next caller, so each user gets an isolated
+   * world of its own (TaskDispatchPayload.IsolationKey). Declared on the
+   * app's current version, it isolates every version of the app, older
+   * pinned ones included. It tightens the sandbox: it is not an
+   * exception (SandboxExceptions) and no review gates it.
+   */
+  runs_user_code?: boolean;
 }
 /**
  * AppVersionDTO is the API response for an app version.
@@ -2912,6 +2924,10 @@ export interface ChatAgentDTO {
   agent?: AgentDTO;
   agent_version_id: string;
   agent_version?: AgentVersionDTO;
+  /**
+   * AgentDraftID is the chat's own draft of its agent (ChatDTO.AgentDraftID).
+   */
+  agent_draft_id?: string;
 }
 /**
  * ChatDTO for API responses
@@ -2932,6 +2948,12 @@ export interface ChatDTO extends BaseModelDTO, PermissionModelDTO, ProjectModelD
   agent?: AgentDTO;
   agent_version_id?: string;
   agent_version?: AgentVersionDTO;
+  /**
+   * AgentDraftID is the chat's own draft of its agent, when its config
+   * was edited in the chat (PUT /chats/{id}/agent/config). The chat runs
+   * on the draft while AgentVersionID is the same id.
+   */
+  agent_draft_id?: string;
   name: string;
   description: string;
   /**
@@ -4069,7 +4091,8 @@ export type EngineCapability =
   | "egress_host_suffix"
   | "egress_host_any"
   | "egress_grant_push"
-  | "egress_placeholders";
+  | "egress_placeholders"
+  | "isolation_key";
 /**
  * EngineCapabilityEgressGateway: the engine runs its sandboxes behind
  * the egress gateway, so it can take bound secrets (the v2 secrets
@@ -4208,6 +4231,16 @@ export const EngineCapabilityEgressGrantPush: EngineCapability = "egress_grant_p
  * its own, which the API does not know.
  */
 export const EngineCapabilityEgressPlaceholders: EngineCapability = "egress_placeholders";
+/**
+ * EngineCapabilityIsolationKey: the engine gives a task dispatched with
+ * an isolation key (TaskDispatchPayload.IsolationKey) writable app dirs
+ * and caches of that key's own, and the app's code and installed
+ * packages read-only, so code the caller supplies cannot change what
+ * another key's runs load. A task of a version that runs its caller's
+ * code (AppSandbox.RunsUserCode) requires it (Task.Requires): any
+ * other engine would give it the app's shared dirs.
+ */
+export const EngineCapabilityIsolationKey: EngineCapability = "isolation_key";
 /**
  * EngineCapabilities is a set of capabilities, kept as a list. Nil and
  * empty are the same: nothing beyond the base contract.
@@ -6804,6 +6837,12 @@ export interface SandboxDTO extends BaseModelDTO, PermissionModelDTO {
    * or empty: nothing beyond the remote.
    */
   api_scopes?: Scope[];
+  /**
+   * ImageManifest is what its box's image says it is (OS, user, sudo,
+   * tools and versions, what it leaves out), as the engine read it from
+   * the image; absent until a box of it has run on an engine that sends it.
+   */
+  image_manifest?: any;
 }
 /**
  * SandboxFileKind is what a path on a sandbox is.
@@ -7465,6 +7504,20 @@ export interface TaskDTO extends BaseModelDTO, PermissionModelDTO {
   egress?: TaskEgress;
   session_id?: string;
   session_timeout?: number /* int */;
+  /**
+   * AffinityOwner is AffinityKey.Owner, set only on a dispatch.
+   */
+  affinity_owner?: string;
+  /**
+   * IsolationKey is TaskDispatchPayload.IsolationKey, set only on a
+   * dispatch.
+   */
+  isolation_key?: string;
+  /**
+   * WorkerImage is TaskDispatchPayload.WorkerImage, set only on a
+   * dispatch.
+   */
+  worker_image?: string;
 }
 /**
  * TaskResultDTO is a slim response for task run/result endpoints.
@@ -7954,6 +8007,41 @@ export interface VariableListResponse {
   next_cursor: string;
   has_next: boolean;
   items_per_page: number /* int */;
+}
+/**
+ * WebHandoffRequest asks for a web handoff code (POST /auth/web-handoff):
+ * an app signed in with OAuth (maku) gives its browser panel a web session
+ * from its access token.
+ */
+export interface WebHandoffRequest {
+  /**
+   * RedirectTo is where the panel lands once signed in: a path on the
+   * app, or a URL on it. Empty or refused: the app's home.
+   */
+  redirect_to?: string;
+}
+/**
+ * WebHandoffResponse is a handoff code and the app URL that redeems it.
+ * Open URL as it is in the panel: it carries the code in its fragment. The
+ * code is single use and lapses at ExpiresAt (a minute).
+ */
+export interface WebHandoffResponse {
+  code: string;
+  url: string;
+  expires_at: string /* RFC3339 */;
+}
+/**
+ * WebHandoffRedeemRequest redeems a handoff code (POST
+ * /auth/web-handoff/redeem, from the app's /auth/handoff page).
+ */
+export interface WebHandoffRedeemRequest {
+  code: string;
+}
+/**
+ * WebHandoffRedeemResponse is where the signed-in panel goes next.
+ */
+export interface WebHandoffRedeemResponse {
+  redirect_to: string;
 }
 /**
  * Widget is an A2UI surface stored on a ToolInvocation.
@@ -9885,10 +9973,11 @@ export const GraphNodeStatusBlocked: GraphNodeStatus = "blocked";
 /**
  * ResourceType identifies what kind of resource a graph node represents.
  */
-export type ResourceType = "knowledge" | "app" | "agent";
+export type ResourceType = "knowledge" | "app" | "agent" | "artifact";
 export const ResourceTypeKnowledge: ResourceType = "knowledge";
 export const ResourceTypeApp: ResourceType = "app";
 export const ResourceTypeAgent: ResourceType = "agent";
+export const ResourceTypeArtifact: ResourceType = "artifact";
 /**
  * GraphEdgeType defines the type of edge relationship
  */
@@ -9903,7 +9992,8 @@ export type GraphEdgeType =
   | "references"
   | "supersedes"
   | "input"
-  | "output";
+  | "output"
+  | "runs_on";
 export const GraphEdgeTypeDependency: GraphEdgeType = "dependency";
 export const GraphEdgeTypeFlow: GraphEdgeType = "flow";
 export const GraphEdgeTypeConditional: GraphEdgeType = "conditional";
@@ -9915,6 +10005,7 @@ export const GraphEdgeTypeReferences: GraphEdgeType = "references";
 export const GraphEdgeTypeSupersedes: GraphEdgeType = "supersedes";
 export const GraphEdgeTypeInput: GraphEdgeType = "input";
 export const GraphEdgeTypeOutput: GraphEdgeType = "output";
+export const GraphEdgeTypeRunsOn: GraphEdgeType = "runs_on";
 /**
  * InterruptResourceTurn is an interrupt that holds a run's next turn before
  * its model call, with nothing in flight; its ResourceID is the run's. An

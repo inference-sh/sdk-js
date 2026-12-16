@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+Types from api-v1769 (api 0339199ab).
+
+### Added
+- Web handoff: `WebHandoffRequest`, `WebHandoffResponse`, `WebHandoffRedeemRequest`, `WebHandoffRedeemResponse` (`POST /auth/web-handoff`, `POST /auth/web-handoff/redeem`).
+- `ChatDTO.agent_draft_id` and `ChatAgentDTO.agent_draft_id`: the chat's own draft of its agent config.
+- `TaskDTO.worker_image`, `TaskDTO.affinity_owner`, `TaskDTO.isolation_key`; `SandboxDTO.image_manifest`; `AppSandbox.runs_user_code`.
+- `EngineCapabilityIsolationKey` (`isolation_key`), `ResourceTypeArtifact` (`artifact`), `GraphEdgeTypeRunsOn` (`runs_on`).
+
+### Changed
+- Doc comments: `InternalToolsConfig.jobs` is on unless set to false; account scopes can be held by the platform's own attested apps.
+
 ## [0.49.0] - 2026-12-07
 
 Types from go/models v0.8.222 (api dev e5bbb7722, api-v1715).
