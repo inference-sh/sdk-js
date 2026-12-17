@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Types from api-v1769 (api 0339199ab).
 
 ### Added
+- `sandboxes.update(id, data)`: `PATCH /sandboxes/{id}` (`UpdateSandboxRequest`: `idle_timeout_seconds`, `keep_disk`).
+- `sandboxes.stop` sends `keep_disk` when given; `StopSandboxOptions` is now `StopSandboxRequest`.
 - Web handoff: `WebHandoffRequest`, `WebHandoffResponse`, `WebHandoffRedeemRequest`, `WebHandoffRedeemResponse` (`POST /auth/web-handoff`, `POST /auth/web-handoff/redeem`).
 - `ChatDTO.agent_draft_id` and `ChatAgentDTO.agent_draft_id`: the chat's own draft of its agent config.
 - `TaskDTO.worker_image`, `TaskDTO.affinity_owner`, `TaskDTO.isolation_key`; `SandboxDTO.image_manifest`; `AppSandbox.runs_user_code`.

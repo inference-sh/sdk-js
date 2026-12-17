@@ -91,6 +91,26 @@ describe('SandboxesAPI', () => {
     expect(JSON.parse(init.body as string)).toEqual({ force: true });
   });
 
+  it('stop sends keep_disk when given, false included', async () => {
+    mockJsonResponse({ id: 'sb-1', desired_state: 'stopped' });
+    await api().stop('sb-1', { keep_disk: false });
+    expect(JSON.parse(lastCall()[1].body as string)).toEqual({ keep_disk: false });
+
+    mockFetch.mockClear();
+    mockJsonResponse({ id: 'sb-1', desired_state: 'stopped' });
+    await api().stop('sb-1', { force: true, keep_disk: true });
+    expect(JSON.parse(lastCall()[1].body as string)).toEqual({ force: true, keep_disk: true });
+  });
+
+  it('update PATCHes /sandboxes/{id} with the fields given', async () => {
+    mockJsonResponse({ id: 'sb-1', keep_disk: true });
+    await api().update('sb-1', { keep_disk: true });
+    const [url, init] = lastCall();
+    expect(url).toMatch(/\/sandboxes\/sb-1$/);
+    expect(init.method).toBe('PATCH');
+    expect(JSON.parse(init.body as string)).toEqual({ keep_disk: true });
+  });
+
   it('should DELETE /sandboxes/{id} for delete()', async () => {
     mockJsonResponse(null);
 
