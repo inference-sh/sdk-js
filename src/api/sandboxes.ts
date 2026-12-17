@@ -14,6 +14,8 @@ import {
   SandboxCredential,
   SandboxDTO,
   SandboxGrantRequestBody,
+  StopSandboxRequest,
+  UpdateSandboxRequest,
 } from '../types.js';
 
 // TODO(models): use the generated types once the models release carries them.
@@ -175,10 +177,8 @@ const filesPath = (id: string, path: string) =>
   `/sandboxes/${encodeURIComponent(id)}/files?path=${encodeURIComponent(path)}`;
 
 /** Options for SandboxesAPI.stop and Sandbox.stop. */
-export interface StopSandboxOptions {
-  /** Stop at once, ending running commands. Without it running commands finish first, for up to 2 minutes. */
-  force?: boolean;
-}
+/** The stop body: `force` ends running commands at once; `keep_disk` sets whether this and later stops keep the disk. */
+export type StopSandboxOptions = StopSandboxRequest;
 
 /**
  * Sandboxes API
@@ -221,7 +221,16 @@ export class SandboxesAPI {
   }
 
   /**
-   * Start a stopped sandbox. Its disk is new; its remote is the same.
+   * Change a sandbox's settings (PATCH): the fields given change, the rest
+   * stay. `keep_disk: false` on a stopped sandbox drops the disk it keeps.
+   */
+  async update(id: string, data: UpdateSandboxRequest): Promise<Response<SandboxDTO>> {
+    return this.http.request<SandboxDTO>('patch', `/sandboxes/${id}`, { data });
+  }
+
+  /**
+   * Start a stopped sandbox. It boots on its kept disk if it has one, else a
+   * new one from the image; its remote is the same.
    */
   async start(id: string): Promise<Response<SandboxDTO>> {
     return this.http.request<SandboxDTO>('post', `/sandboxes/${id}/start`);
@@ -230,12 +239,16 @@ export class SandboxesAPI {
   /**
    * Stop a sandbox. The record and its remote stay. A plain stop lets running
    * commands finish, for up to 2 minutes, and refuses new ones meanwhile;
-   * `force` stops it at once, ending what runs.
+   * `force` stops it at once, ending what runs. `keep_disk` sets whether this
+   * and later stops keep the disk (left out, the sandbox's setting holds).
    */
   async stop(id: string, options: StopSandboxOptions = {}): Promise<Response<SandboxDTO>> {
     this.remoteIds.delete(id);
+    const data: StopSandboxRequest = {};
+    if (options.force) data.force = true;
+    if (options.keep_disk !== undefined) data.keep_disk = options.keep_disk;
     // A plain stop sends no body.
-    return this.http.request<SandboxDTO>('post', `/sandboxes/${id}/stop`, options.force ? { data: { force: true } } : {});
+    return this.http.request<SandboxDTO>('post', `/sandboxes/${id}/stop`, Object.keys(data).length ? { data } : {});
   }
 
   /**
