@@ -2915,6 +2915,38 @@ export interface ChatStrictnessDTO {
   effective: ChatStrictness;
 }
 /**
+ * ChatAgentConfigImpact is what changing a chat's agent config to a given
+ * one would cost the chat (POST /chats/{id}/agent/config/impact), worked out
+ * from the request its next model call would send.
+ */
+export interface ChatAgentConfigImpact {
+  /**
+   * ModelChanged: the new config runs another model (app).
+   */
+  model_changed: boolean;
+  /**
+   * CacheWarm: the chat's last reply was written moments ago, within the
+   * prompt cache's lifetime, on the config it runs on now.
+   */
+  cache_warm: boolean;
+  /**
+   * CacheLost: the cache is warm and the new config sends another prefix
+   * (model, system prompt or tools), so the next reply reads the whole
+   * conversation again at the uncached price.
+   */
+  cache_lost: boolean;
+  /**
+   * ThinkingLost: earlier replies carry saved thinking from a model the
+   * new config does not run, which is not sent to it.
+   */
+  thinking_lost: boolean;
+  /**
+   * CompactionNeeded: the conversation is past the new model's compaction
+   * point, so its next turn starts by summarizing.
+   */
+  compaction_needed: boolean;
+}
+/**
  * ChatAgentDTO is what POST /chats/{id}/agent answers with: the agent the
  * chat now runs on. A client merges it into the chat it holds.
  */
@@ -4487,6 +4519,7 @@ export type ErrorCode =
   | "invalid_scope"
   | "impersonation_reason_required"
   | "mcp_auth_expired"
+  | "mcp_insufficient_scope"
   | "admin_session_required"
   | "admin_scopes_not_approved"
   | "cli_session_required"
@@ -4662,6 +4695,13 @@ export const ErrorCodeInvalidScope: ErrorCode = "invalid_scope";
  */
 export const ErrorCodeImpersonationReasonRequired: ErrorCode = "impersonation_reason_required";
 export const ErrorCodeMCPAuthExpired: ErrorCode = "mcp_auth_expired";
+/**
+ * ErrorCodeMCPInsufficientScope (403): a connected MCP server refused
+ * its login for want of a scope (RFC 6750 insufficient_scope). The
+ * meta (MCPInsufficientScopeMeta) names the scopes it asked for; adding
+ * them to the login (POST /credentials/{provider}/scopes) mends it.
+ */
+export const ErrorCodeMCPInsufficientScope: ErrorCode = "mcp_insufficient_scope";
 /**
  * Admin elevation ("belt admin elevate"). AdminSessionRequired (403): a
  * platform admin's credential that carries no admin power reached an
@@ -4863,6 +4903,19 @@ export interface VisibilityNotAllowedMeta {
  */
 export interface ScopeRefusedMeta {
   required_scope: Scope;
+}
+/**
+ * MCPInsufficientScopeMeta is the meta of an mcp_insufficient_scope error:
+ * the server, the login provider to add scopes on, the scopes the server's
+ * challenge asked for and its own explanation. Adding scopes re-authorizes
+ * what the login holds along with these, so nothing held is lost.
+ */
+export interface MCPInsufficientScopeMeta {
+  server: string;
+  provider: string;
+  identifier?: string;
+  scopes: string[];
+  description?: string;
 }
 /**
  * PaymentMethodRequiredMeta is the meta of a payment_method_required error.
@@ -6350,6 +6403,12 @@ export interface KnowledgeCreateRequest {
    * Version content (inline — creates first version)
    */
   version?: KnowledgeVersionInput;
+  /**
+   * CreateOnly refuses a name already taken in the namespace: the request
+   * answers 409 name_conflict and the existing entry is left as it is.
+   * Without it, a taken name gets a new version of that entry.
+   */
+  create_only?: boolean;
 }
 /**
  * KnowledgeVersionInput is the input shape for creating/updating a knowledge version.
@@ -6551,7 +6610,8 @@ export type SetupActionType =
   | "connect"
   | "add_scopes"
   | "add_variable"
-  | "request_grant";
+  | "request_grant"
+  | "upgrade_plan";
 export const SetupActionAddSecret: SetupActionType = "add_secret";
 export const SetupActionConnect: SetupActionType = "connect";
 export const SetupActionAddScopes: SetupActionType = "add_scopes";
@@ -6566,6 +6626,12 @@ export const SetupActionAddVariable: SetupActionType = "add_variable";
  * sandbox credentials request <provider>).
  */
 export const SetupActionRequestGrant: SetupActionType = "request_grant";
+/**
+ * SetupActionUpgradePlan: the requirement is met on a higher plan
+ * (Resource names the plan feature, e.g. feature:byok). The web app
+ * opens its upgrade dialog for Resource.
+ */
+export const SetupActionUpgradePlan: SetupActionType = "upgrade_plan";
 /**
  * SetupAction provides actionable info for resolving a missing requirement
  */
@@ -6585,6 +6651,10 @@ export interface SetupAction {
    * list comes from; sent back when the keys are saved.
    */
   provider_website?: string;
+  /**
+   * Resource is the plan feature an upgrade_plan action unlocks.
+   */
+  resource?: EntitlementResource;
   /**
    * Instructions tell a person how to get what the provider
    * asks for (markdown, links allowed).
@@ -6693,6 +6763,12 @@ export interface StopSandboxRequest {
    * (status_reason says which it waits for).
    */
   force?: boolean;
+  /**
+   * KeepDisk, when set, changes the sandbox's keep_disk as PATCH does,
+   * before the stop: true keeps the disk across this stop and later
+   * ones, false drops it (also when the sandbox is stopped already).
+   */
+  keep_disk?: boolean;
 }
 /**
  * CreateSandboxRequest is POST /sandboxes. Sizes left at zero take the
@@ -6736,6 +6812,13 @@ export interface CreateSandboxRequest {
    */
   from_snapshot_id?: string;
   /**
+   * KeepDisk keeps the disk across a stop: the engine keeps it for 7
+   * days after the stop, and the next start goes back to it. Unset
+   * (false): a stop drops the disk, and the next start begins on a new
+   * one from the image, with the same id and remote.
+   */
+  keep_disk?: boolean;
+  /**
    * APIScopes is the inference.sh access the box gets beyond running
    * its remote: reads, apps:execute, files:write and apps:write, cut to
    * what the caller can hand on. Empty: the remote's alone. A sandbox an
@@ -6754,6 +6837,11 @@ export interface UpdateSandboxRequest {
    * as activity.
    */
   idle_timeout_seconds?: number /* int */;
+  /**
+   * KeepDisk is as in CreateSandboxRequest. Set false on a stopped
+   * sandbox, the disk its engine keeps is dropped.
+   */
+  keep_disk?: boolean;
 }
 /**
  * SandboxCredentialMode is when a sandbox's login is given to its box.
@@ -6819,6 +6907,11 @@ export interface SandboxDTO extends BaseModelDTO, PermissionModelDTO {
    */
   disk_kept: boolean;
   disk_kept_until?: string /* RFC3339 */;
+  /**
+   * KeepDisk: a stop keeps the disk (DiskKept). False: a stop drops it,
+   * and the next start begins on a new disk from the image.
+   */
+  keep_disk: boolean;
   /**
    * IdleTimeoutSeconds stops the running box this long after
    * LastActivityAt; 0 never does.
@@ -7041,6 +7134,10 @@ export interface ForkSandboxRequest {
    * source's.
    */
   idle_timeout_seconds?: number /* int */;
+  /**
+   * KeepDisk is as in CreateSandboxRequest; unset takes the source's.
+   */
+  keep_disk?: boolean;
   /**
    * KeepSnapshot keeps the fork's snapshot as one of the workspace's
    * (listed, deleted by hand). Unset, it is deleted once every fork has
