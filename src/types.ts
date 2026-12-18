@@ -8553,19 +8553,32 @@ export const AgentJobKindApp: AgentJobKind = "app";
 export const AgentJobKindExec: AgentJobKind = "exec";
 /**
  * AgentJobStatus is where a background job stands. A job starts running and
- * ends once, in one of the other four.
+ * ends once, in one of the others.
  */
 export type AgentJobStatus =
   | "running"
   | "completed"
+  | "partial"
   | "failed"
   | "cancelled"
   | "timed_out";
 export const AgentJobStatusRunning: AgentJobStatus = "running";
 export const AgentJobStatusCompleted: AgentJobStatus = "completed";
+/**
+ * AgentJobStatusPartial: the sub-agent reported back that it did part
+ * of what it was asked (finish with status partial).
+ */
+export const AgentJobStatusPartial: AgentJobStatus = "partial";
 export const AgentJobStatusFailed: AgentJobStatus = "failed";
 export const AgentJobStatusCancelled: AgentJobStatus = "cancelled";
 export const AgentJobStatusTimedOut: AgentJobStatus = "timed_out";
+/**
+ * BackgroundPartial is background work that ended having done part of what
+ * it was asked: a sub-agent job that reported partial success. The protocol's
+ * statuses (BackgroundCompleted and the rest) have no such end; only a job's
+ * background event carries it.
+ */
+export const BackgroundPartial: BackgroundStatus = "partial";
 /**
  * DeadRunReason is why an ended agent run counts as dead: what happened.
  * Who caused it (DeadRunSource) follows from it (ClassifyDeadRun); it is
@@ -9774,6 +9787,10 @@ export interface ChatBackgroundEvent {
    * TaskID then carries the same id.
    */
   agent_job_id?: string;
+  /**
+   * AgentJobKind is what the job wrapped, set with AgentJobID.
+   */
+  agent_job_kind?: AgentJobKind;
 }
 /**
  * RunEndReason is why a run that completed ended the way it did, when its
@@ -12020,7 +12037,12 @@ export const BackgroundMonitor: BackgroundKind = "monitor";
 /**
  * BackgroundStatus is how background work ended.
  */
-export type BackgroundStatus = "completed" | "failed" | "cancelled" | "timed_out";
+export type BackgroundStatus =
+  | "partial"
+  | "completed"
+  | "failed"
+  | "cancelled"
+  | "timed_out";
 export const BackgroundCompleted: BackgroundStatus = "completed";
 export const BackgroundFailed: BackgroundStatus = "failed";
 export const BackgroundCancelled: BackgroundStatus = "cancelled";
