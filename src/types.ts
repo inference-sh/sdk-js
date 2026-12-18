@@ -461,6 +461,51 @@ export interface CoreAppConfigInput {
   input?: any;
 }
 /**
+ * AgentJobDTO is a background job of a chat as the app shows it: work the
+ * chat's agent started and no longer waits on (GET /chats/{id}/agent-jobs,
+ * POST /agent-jobs/{id}/stop). It carries no result: that reaches the chat
+ * as a message when the job ends.
+ */
+export interface AgentJobDTO {
+  id: string;
+  /**
+   * ShortID is the id the agent knows the job by: what its tool calls
+   * return and take as agent_job_id.
+   */
+  short_id: string;
+  /**
+   * ChatID is the chat that started the job and receives its result.
+   */
+  chat_id: string;
+  kind: AgentJobKind;
+  status: AgentJobStatus;
+  /**
+   * Description is what the job is doing, on one line.
+   */
+  description: string;
+  /**
+   * ResourceID is what the job wraps, by ResourceType: an agent job's
+   * sub-chat ("chat"), an app job's task ("task"), an exec job's exec
+   * run ("exec_run").
+   */
+  resource_id: string;
+  resource_type: string;
+  /**
+   * ToolInvocationID is the tool call that started the job.
+   */
+  tool_invocation_id: string;
+  started_at: string /* RFC3339 */;
+  ended_at?: string /* RFC3339 */;
+}
+/**
+ * AgentJobsResponse is GET /chats/{id}/agent-jobs: the chat's background
+ * jobs, the running ones first and the newest first within each, the first
+ * fifty.
+ */
+export interface AgentJobsResponse {
+  jobs: AgentJobDTO[];
+}
+/**
  * AgentRequirementSourceKind is what in an agent needs a login.
  */
 export type AgentRequirementSourceKind = "agent" | "app" | "mcp" | "http";
@@ -4567,6 +4612,7 @@ export type ErrorCode =
   | "insufficient_scope"
   | "invalid_scope"
   | "impersonation_reason_required"
+  | "workspace_not_member"
   | "mcp_auth_expired"
   | "mcp_insufficient_scope"
   | "admin_session_required"
@@ -4744,6 +4790,14 @@ export const ErrorCodeInvalidScope: ErrorCode = "invalid_scope";
  * Clients stop viewing as the team on it.
  */
 export const ErrorCodeImpersonationReasonRequired: ErrorCode = "impersonation_reason_required";
+/**
+ * ErrorCodeWorkspaceNotMember (403): an app's token that may act in any
+ * of its person's workspaces (X-Team-ID) named one they may not act as:
+ * not a member, removed, or the workspace archived or suspended. The
+ * token itself stands; a client goes back to a workspace it lists (GET
+ * /teams), or sends no X-Team-ID for the one it signed in to.
+ */
+export const ErrorCodeWorkspaceNotMember: ErrorCode = "workspace_not_member";
 export const ErrorCodeMCPAuthExpired: ErrorCode = "mcp_auth_expired";
 /**
  * ErrorCodeMCPInsufficientScope (403): a connected MCP server refused
@@ -6546,6 +6600,22 @@ export interface OAuthAuthorizeInfoResponse {
    * client with no live grant.
    */
   already_granted?: Scope[];
+  /**
+   * AllWorkspaces: the client is one of the platform's own apps whose
+   * token may act in every workspace the person belongs to, picked per
+   * request (X-Team-ID). The workspace picked on the consent page is the
+   * one it starts in. The consent page says so.
+   */
+  all_workspaces?: boolean;
+  /**
+   * AppAttested: this browser holds an authorize request for this client,
+   * redirect_uri, code_challenge and scope (all four query parameters)
+   * that the app proved with App Attest at GET /oauth/authorize. The
+   * consent page approves it without asking: its form posts the request
+   * as it came (the scope query parameter, the workspace it named) and
+   * the approval takes no step-up. Absent for any other request.
+   */
+  app_attested?: boolean;
 }
 /**
  * OAuthApproveRequest is the request body for POST /oauth/authorize/approve.
@@ -8463,6 +8533,39 @@ export interface A2UISurface {
   components: A2UIComponent[];
   dataModel?: any;
 }
+/**
+ * AgentJobKind is what a background job wraps: the run it started and no
+ * longer waits on.
+ */
+export type AgentJobKind = "agent" | "app" | "exec";
+/**
+ * AgentJobKindAgent is a sub-agent: the job's resource is its sub-chat.
+ */
+export const AgentJobKindAgent: AgentJobKind = "agent";
+/**
+ * AgentJobKindApp is an app run: the job's resource is its task.
+ */
+export const AgentJobKindApp: AgentJobKind = "app";
+/**
+ * AgentJobKindExec is a command on a remote: the job's resource is its
+ * exec run.
+ */
+export const AgentJobKindExec: AgentJobKind = "exec";
+/**
+ * AgentJobStatus is where a background job stands. A job starts running and
+ * ends once, in one of the other four.
+ */
+export type AgentJobStatus =
+  | "running"
+  | "completed"
+  | "failed"
+  | "cancelled"
+  | "timed_out";
+export const AgentJobStatusRunning: AgentJobStatus = "running";
+export const AgentJobStatusCompleted: AgentJobStatus = "completed";
+export const AgentJobStatusFailed: AgentJobStatus = "failed";
+export const AgentJobStatusCancelled: AgentJobStatus = "cancelled";
+export const AgentJobStatusTimedOut: AgentJobStatus = "timed_out";
 /**
  * DeadRunReason is why an ended agent run counts as dead: what happened.
  * Who caused it (DeadRunSource) follows from it (ClassifyDeadRun); it is
