@@ -3,6 +3,9 @@ import { InferenceError } from '../http/errors.js';
 import type {
   CreateSandboxRequest,
   CursorListRequest,
+  DesktopAction,
+  DesktopRegion,
+  DesktopResult,
   EgressGrantDTO,
   SandboxCredential,
   SandboxDTO,
@@ -381,6 +384,39 @@ export class SandboxCredentials {
 }
 
 /**
+ * The sandbox's desktop: see it and drive it. Coordinates are pixels of the
+ * screenshot: the screen scaled so its long side is at most 1280, or
+ * `max_side`; pass the same `max_side` on every call. A desktop sandbox's
+ * desktop starts on the first action; a paused sandbox is resumed. Each call
+ * resolves to a DesktopResult: `screen` and `image` sizes, `cursor`, and
+ * `screenshot` (its JPEG base64 in `data`) when one was taken;
+ * {@link screenshotBytes} decodes it.
+ */
+export class SandboxDesktop {
+  /** @internal */
+  constructor(private readonly sandbox: Sandbox, private readonly api: SandboxesAPI) {}
+
+  /** Do one action, e.g. `{ kind: 'click', x: 640, y: 360, screenshot: true }`. */
+  async act(action: DesktopAction): Promise<DesktopResult> {
+    if (!action?.kind) {
+      throw new SandboxError('a desktop action needs a kind: screenshot, move, click, down, up, drag, scroll, type or key');
+    }
+    return call(`desktop ${action.kind}`, async () => (await this.api.desktopAct(this.sandbox.id, action)).data);
+  }
+
+  /** Take a screenshot, of `region` (x, y, w, h in screenshot pixels) when set. */
+  async screenshot(options: { region?: DesktopRegion; max_side?: number } = {}): Promise<DesktopResult> {
+    return this.act({ kind: 'screenshot', ...options });
+  }
+}
+
+/** The screenshot a desktop action returned, as JPEG bytes; undefined without one. */
+export function screenshotBytes(result: DesktopResult): Uint8Array | undefined {
+  const data = result.screenshot?.data;
+  return data ? base64ToBytes(data) : undefined;
+}
+
+/**
  * A sandbox: a box on our engines you run commands on. Make one with
  * {@link Sandbox.create}, find one with {@link Sandbox.get} or
  * {@link Sandbox.list}. Without a client these use INFERENCE_API_KEY.
@@ -399,6 +435,9 @@ export class Sandbox {
   /** The sandbox's logins: list, add, revoke, request. */
   readonly credentials: SandboxCredentials;
 
+  /** The sandbox's desktop: screenshot, act. */
+  readonly desktop: SandboxDesktop;
+
   private dto: SandboxDTO;
   private keep: boolean;
 
@@ -407,6 +446,7 @@ export class Sandbox {
     this.keep = keep;
     this.files = new SandboxFiles(this, api);
     this.credentials = new SandboxCredentials(this, api);
+    this.desktop = new SandboxDesktop(this, api);
   }
 
   /** Create a sandbox and wait until commands can run on it. */

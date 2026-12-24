@@ -77,7 +77,8 @@ export type {
   SandboxLimits,
   StopSandboxOptions,
 } from './api/sandboxes.js';
-export { Sandbox, SandboxFiles, SandboxCredentials, Process, SandboxError, CommandError } from './api/sandbox.js';
+export { Sandbox, SandboxFiles, SandboxCredentials, SandboxDesktop, screenshotBytes, Process, SandboxError, CommandError } from './api/sandbox.js';
+export { AnthropicComputer, computerAction, computerContent, type ComputerToolInput, type ComputerContentBlock } from './api/computer-use.js';
 export type {
   Result,
   OutputChunk,
