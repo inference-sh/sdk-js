@@ -467,6 +467,16 @@ class InternalToolsBuilder {
     return this;
   }
 
+  /**
+   * Set view_files, on by default; view(false) turns it off. The agent looks
+   * at images, PDFs and text files it has the URL of. Offered only when its
+   * model takes images or files.
+   */
+  view(enabled = true): this {
+    this.config.view = enabled;
+    return this;
+  }
+
   /** Enable all internal tools */
   all(): this {
     this.config.plan = true;

@@ -622,6 +622,13 @@ describe('InternalToolsBuilder (internalTools)', () => {
     expect(config).toEqual({ jobs: false });
   });
 
+  it('sets view_files on and off, and leaves it out of all() and none()', () => {
+    expect(internalTools().view().build()).toEqual({ view: true });
+    expect(internalTools().view(false).build()).toEqual({ view: false });
+    expect(internalTools().all().build().view).toBeUndefined();
+    expect(internalTools().view().none().build().view).toBe(true);
+  });
+
   it('leaves jobs unset in all() and untouched by none()', () => {
     expect(internalTools().all().build().jobs).toBeUndefined();
     expect(internalTools().jobs().none().build().jobs).toBe(true);
