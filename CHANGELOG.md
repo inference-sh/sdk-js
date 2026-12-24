@@ -7,9 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Types from api-v1769 (api 0339199ab).
+Types from api-v1799 (api 677460905); earlier entries below from api-v1769 (api 0339199ab).
 
 ### Added
+- `InternalToolsConfig.view`: turns the agent's view-files tool on or off (api#2988).
+- GPU sandboxes: `CreateSandboxRequest.gpu` (`AppGPUResource`); `SandboxDTO.gpu`, `gpu_model` and `price_estimate` (`SandboxPriceEstimate`: `min_price_mc_per_sec`, `max_price_mc_per_sec`); `SandboxLimitsDTO.gpus_per_sandbox` (`SandboxRange`) and `big_disk_max_mib`; `CapacitySandboxGPU`, `EngineCapacity.sandbox_gpus`, `EngineCapacityPolicy.gpu_sandboxes`.
+- Sandbox images: `CreateSandboxRequest.image` (`SandboxImage`: `""` default, `"desktop"`).
+- Sandbox pause: `SandboxStatus` `pausing`/`paused`/`resuming`, `SandboxDesiredState` `paused`; `SandboxDTO.paused_at`, `pause_expires_at`, `paused_memory_bytes`, `processes_lost_at`, `pause_failed_at`.
+- Step-up and passkeys: `StepUpRequiredMeta`, `StepUpResponse`, `VerifySecondFactorRequest`, `PasskeyAssertion`, `PasskeyAssertBeginRequest`, `PasskeyBeginResponse`, `PasskeyRegisterFinishRequest`, `OTPStatusResponse`.
+- `ResourceImages.icon`; `EngineCapability` `sandbox_pause`, `sandbox_repause_diff`, `sandbox_gpus`; `RefRouteType` `namespace`; `NotificationType` `trigger_paused`.
 - `sandboxes.update(id, data)`: `PATCH /sandboxes/{id}` (`UpdateSandboxRequest`: `idle_timeout_seconds`, `keep_disk`).
 - `sandboxes.stop` sends `keep_disk` when given; `StopSandboxOptions` is now `StopSandboxRequest`.
 - Web handoff: `WebHandoffRequest`, `WebHandoffResponse`, `WebHandoffRedeemRequest`, `WebHandoffRedeemResponse` (`POST /auth/web-handoff`, `POST /auth/web-handoff/redeem`).
@@ -18,6 +24,8 @@ Types from api-v1769 (api 0339199ab).
 - `EngineCapabilityIsolationKey` (`isolation_key`), `ResourceTypeArtifact` (`artifact`), `GraphEdgeTypeRunsOn` (`runs_on`).
 
 ### Changed
+- `SandboxLimitsDTO.gpus_per_sandbox` is a required field; code that builds a `SandboxLimitsDTO` literal must set it.
+- Doc comments: `CreateSandboxRequest.disk_mib` max can be `big_disk_max_mib` (`GET /sandboxes/limits`).
 - Doc comments: `InternalToolsConfig.jobs` is on unless set to false; account scopes can be held by the platform's own attested apps.
 
 ## [0.49.0] - 2026-12-07

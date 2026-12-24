@@ -38,6 +38,12 @@ export interface InternalToolsConfig {
    */
   credentials?: boolean;
   /**
+   * View offers view_files: the agent looks at an image, PDF or text file
+   * it has the URL of. Only for a model that takes images or files. On
+   * unless set to false.
+   */
+  view?: boolean;
+  /**
    * SandboxCredentials is the old place of the agent's credentials
    * (AgentConfigInput.Credentials), still read: a write folds it into
    * credentials (a credentials entry wins on a slug both name) and
@@ -2768,12 +2774,18 @@ export interface ResourceStatusDTO {
 /**
  * ResourceImages is the display-image set every listable resource carries
  * (apps, agents, artifacts): a card image for grids, a thumbnail for dense
- * rows, a banner for headers.
+ * rows, a banner for headers, an icon (the maker's logo) for the square tile.
  */
 export interface ResourceImages {
   card: string;
   thumbnail: string;
   banner: string;
+  /**
+   * Icon is the maker's logo. An app read without one of its own shows
+   * the logo of the company whose slug is its namespace; that one is
+   * worked out on each read and never stored.
+   */
+  icon?: string;
   /**
    * Dark holds the same slots for a dark theme. Nil means the slots above
    * serve both themes.
@@ -4218,7 +4230,10 @@ export type EngineCapability =
   | "egress_host_any"
   | "egress_grant_push"
   | "egress_placeholders"
-  | "isolation_key";
+  | "isolation_key"
+  | "sandbox_pause"
+  | "sandbox_repause_diff"
+  | "sandbox_gpus";
 /**
  * EngineCapabilityEgressGateway: the engine runs its sandboxes behind
  * the egress gateway, so it can take bound secrets (the v2 secrets
@@ -4368,6 +4383,30 @@ export const EngineCapabilityEgressPlaceholders: EngineCapability = "egress_plac
  */
 export const EngineCapabilityIsolationKey: EngineCapability = "isolation_key";
 /**
+ * EngineCapabilitySandboxPause: the engine's boxd pauses a box to a
+ * memory snapshot on the same host and resumes it with its processes
+ * alive (sandbox_pause, sandbox_resume; Firecracker only). Its paused
+ * boxes hold no CPU or RAM of its capacity.
+ */
+export const EngineCapabilitySandboxPause: EngineCapability = "sandbox_pause";
+/**
+ * EngineCapabilitySandboxRepauseDiff: the engine's boxd has a resumed
+ * box track its dirty pages when the resume asks
+ * (WsSandboxPausePayload.TrackDirty), and its next pause then writes
+ * only those instead of its whole memory.
+ */
+export const EngineCapabilitySandboxRepauseDiff: EngineCapability = "sandbox_repause_diff";
+/**
+ * EngineCapabilitySandboxGPUs: the engine's boxd passes whole GPUs
+ * through to a box (sandbox_start's gpu), from the ones it reports in
+ * EngineCapacity.SandboxGPUs. The API counts which are taken; the
+ * engine only attaches what a start names. A sandbox that asks for a
+ * GPU is placed only on an engine reporting this whose owner turned
+ * GPU sandboxes on (EngineCapacityPolicy.GPUSandboxes), and that takes
+ * sandboxes by size (EngineCapabilitySizedSandboxes).
+ */
+export const EngineCapabilitySandboxGPUs: EngineCapability = "sandbox_gpus";
+/**
  * EngineCapabilities is a set of capabilities, kept as a list. Nil and
  * empty are the same: nothing beyond the base contract.
  */
@@ -4393,6 +4432,13 @@ export interface EngineCapacity {
   disk_bytes: number /* uint64 */;
   disk_free_bytes: number /* uint64 */;
   gpus?: CapacityGPU[];
+  /**
+   * SandboxGPUs are the GPUs the engine passes through to sandboxes
+   * (EngineCapabilitySandboxGPUs), by model, each with its brand and
+   * memory: all it has for them, taken or not. They are not in GPUs, which are the ones its app workers
+   * use: a GPU is one or the other.
+   */
+  sandbox_gpus?: CapacitySandboxGPU[];
   reserve: CapacityAmount;
   allocatable: CapacityAmount;
   committed: CapacityAmount;
@@ -4422,6 +4468,20 @@ export interface CapacityGPU {
   vram_bytes: number /* uint64 */;
 }
 /**
+ * CapacitySandboxGPU is Count GPUs of one model: what an engine has for
+ * sandboxes (EngineCapacity.SandboxGPUs, one entry a model), and what a
+ * box is started with (WsSandboxStartPayload.GPU). Model is the name its
+ * resource_prices row has. Vram is one such GPU's memory, bytes, and Type
+ * its brand, as a worker's GPU has them (WorkerGPU): what a sandbox's
+ * request is matched against (SandboxGPUsFor). A start names neither.
+ */
+export interface CapacitySandboxGPU {
+  model: string;
+  count: number /* int */;
+  vram?: number /* int64 */;
+  type?: GPUType;
+}
+/**
  * EngineCapacityPolicy is what the engine's owner set for its room from the
  * app (POST /engines/{id}/capacity): whether it hosts sandboxes and how far
  * the API may give out more than it has. The API applies it; the engine is
@@ -4435,6 +4495,14 @@ export interface EngineCapacityPolicy {
    * EngineCapabilitySandboxes.
    */
   sandboxes?: boolean;
+  /**
+   * GPUSandboxes true makes the engine a GPU-sandbox engine: it takes
+   * the sandboxes that ask for a GPU it has for them
+   * (EngineCapabilitySandboxGPUs) and no other sandbox, whatever
+   * Sandboxes says. Nil or false, no sandbox that asks for a GPU is
+   * placed on it.
+   */
+  gpu_sandboxes?: boolean;
   /**
    * CPUOvercommit and MemoryOvercommit multiply the engine's allocatable
    * for sandbox placement: 2 gives out twice its CPUs. Nil is the pool's
@@ -4813,9 +4881,12 @@ export const ErrorCodeMCPInsufficientScope: ErrorCode = "mcp_insufficient_scope"
  * (403): only a CLI login may ask to be elevated. AdminRequired (403):
  * only a platform admin may ask for or grant one. SameAdminRequired
  * (403): the elevation was asked for by another account.
- * BrowserSessionRequired (403): only the admin's own browser sign-in
- * grants one, and only the person's own browser sign-in changes how the
- * account is signed into (authenticator enrollment, RequireBrowserSession).
+ * BrowserSessionRequired (403): only the admin's own sign-in (the
+ * browser's, or an attested token of the platform's own apps) grants
+ * one, and only the person's own sign-in changes how the account is
+ * signed into (authenticator enrollment, RequirePersonSignIn) or proves
+ * a step-up: any other credential is told to sign in on the web app (an
+ * own app's unattested token: in the app).
  * InvalidTTL (400): the elevation asked for a window outside
  * models.AdminElevationMinTTL..admin.elevation.max_ttl.
  * AdminScopesNotApproved (403): a platform admin's CLI login was approved
@@ -6860,7 +6931,10 @@ export type SandboxStatus =
   | "running"
   | "stopping"
   | "stopped"
-  | "failed";
+  | "failed"
+  | "pausing"
+  | "paused"
+  | "resuming";
 export const SandboxStatusPending: SandboxStatus = "pending";
 export const SandboxStatusStarting: SandboxStatus = "starting";
 export const SandboxStatusRunning: SandboxStatus = "running";
@@ -6868,13 +6942,25 @@ export const SandboxStatusStopping: SandboxStatus = "stopping";
 export const SandboxStatusStopped: SandboxStatus = "stopped";
 export const SandboxStatusFailed: SandboxStatus = "failed";
 /**
+ * Pause keeps the box on its engine as a memory snapshot: its CPU and
+ * RAM are released, its disk, network and processes kept.
+ */
+export const SandboxStatusPausing: SandboxStatus = "pausing";
+export const SandboxStatusPaused: SandboxStatus = "paused";
+export const SandboxStatusResuming: SandboxStatus = "resuming";
+/**
  * SandboxDesiredState is what the owner asked for; the reconciler moves the
  * status toward it.
  */
-export type SandboxDesiredState = "running" | "stopped" | "deleted";
+export type SandboxDesiredState = "running" | "stopped" | "deleted" | "paused";
 export const SandboxDesiredRunning: SandboxDesiredState = "running";
 export const SandboxDesiredStopped: SandboxDesiredState = "stopped";
 export const SandboxDesiredDeleted: SandboxDesiredState = "deleted";
+/**
+ * SandboxDesiredPaused: paused on its engine (POST
+ * /sandboxes/{id}/pause, or an idle pause).
+ */
+export const SandboxDesiredPaused: SandboxDesiredState = "paused";
 /**
  * StartSandboxRequest is POST /sandboxes/{id}/start; the body is optional.
  */
@@ -6918,7 +7004,7 @@ export interface CreateSandboxRequest {
   name: string;
   vcpus?: number /* int */; // default 2; at most the plan's largest sandbox (sandbox_max_vcpus)
   memory_mib?: number /* int64 */; // default 4096; at most the plan's largest sandbox (sandbox_max_vcpus)
-  disk_mib?: number /* int64 */; // default 10240, max 51200
+  disk_mib?: number /* int64 */; // default 10240, max 51200 (or big_disk_max_mib, GET /sandboxes/limits)
   /**
    * Infra is whose engines the sandbox runs on: cloud (the default),
    * private (the workspace's own engines that host sandboxes, where it
@@ -6966,7 +7052,56 @@ export interface CreateSandboxRequest {
    * (AgentVersionDTO.APIScopes) instead.
    */
   api_scopes?: Scope[];
+  /**
+   * Image is which of the platform's sandbox images the box boots: unset
+   * (the sandbox image, images.sandbox) or "desktop" (the sandbox image
+   * with a desktop: Xfce, Chromium, noVNC on port 6080;
+   * images.sandbox_desktop). A sandbox keeps it across upgrade_image,
+   * snapshots and forks. With from_snapshot_id it must match the
+   * snapshot's, or be left unset.
+   */
+  image?: SandboxImage;
+  /**
+   * GPU gives the box whole GPUs, passed through, asked for as an app
+   * asks for its own: count GPUs (at most SandboxLimitsDTO.GPUs.Max) of
+   * brand type (nvidia when unset; any takes whichever) with at least
+   * vram bytes of memory each (0: any). Count 0, or type none, is no
+   * GPU. The sandbox is given one model that meets it, on an engine
+   * that has that many free (SandboxDTO.GPUModel), and pays that
+   * model's price per second for each on top of its vCPUs and memory: a
+   * model with no price is never given. It cannot pause: idle past its
+   * timeout it is stopped, and what ran in it ends. What runs inside
+   * the box is not activity, so a render started in it and left alone
+   * is stopped at the idle timeout: run it as an exec (which holds the
+   * stop while it runs), send keepalives (POST
+   * /sandboxes/{id}/activity), or set idle_timeout_seconds to cover it.
+   */
+  gpu?: AppGPUResource;
 }
+/**
+ * SandboxPriceEstimate is what a sandbox costs per second where it may be
+ * placed now, microcents (the unit of PublicEnginesForResourcesResponse):
+ * its vCPUs, memory and GPUs, from the cheapest GPU model that meets what
+ * it asked to the dearest.
+ */
+export interface SandboxPriceEstimate {
+  min_price_mc_per_sec: number /* int64 */;
+  max_price_mc_per_sec: number /* int64 */;
+}
+/**
+ * SandboxImage is which of the platform's sandbox images a sandbox boots.
+ */
+export type SandboxImage = "" | "desktop";
+/**
+ * SandboxImageDefault (unset) is the sandbox image (images.sandbox,
+ * else SANDBOX_IMAGE).
+ */
+export const SandboxImageDefault: SandboxImage = "";
+/**
+ * SandboxImageDesktop is the sandbox image with a desktop
+ * (images.sandbox_desktop).
+ */
+export const SandboxImageDesktop: SandboxImage = "desktop";
 /**
  * UpdateSandboxRequest is PATCH /sandboxes/{id}: the fields to change,
  * nil left as they are.
@@ -7015,6 +7150,21 @@ export interface SandboxDTO extends BaseModelDTO, PermissionModelDTO {
   vcpus: number /* int */;
   memory_mib: number /* int64 */;
   disk_mib: number /* int64 */;
+  /**
+   * GPU is the GPUs it asked for (CreateSandboxRequest.GPU); absent for
+   * none. A sandbox with GPUs does not pause. GPUModel is the model its
+   * box was given for them at its last start, the one it pays for;
+   * empty until it is placed.
+   */
+  gpu?: AppGPUResource;
+  gpu_model?: string;
+  /**
+   * PriceEstimate is on the answer to the create of a sandbox with
+   * GPUs: its price over the GPU models online that meet what it asked.
+   * Absent when none is online yet, and where it pays nothing (its own
+   * workspace's engines).
+   */
+  price_estimate?: SandboxPriceEstimate;
   /**
    * Infra is whose engines the sandbox runs on: cloud, private or
    * private_first.
@@ -7076,6 +7226,31 @@ export interface SandboxDTO extends BaseModelDTO, PermissionModelDTO {
    * the image; absent until a box of it has run on an engine that sends it.
    */
   image_manifest?: any;
+  /**
+   * PausedAt is when the paused sandbox's box was paused, and
+   * PauseExpiresAt when its memory goes: it then stops (its disk kept 7
+   * days with keep_disk, else dropped). Both absent unless paused.
+   */
+  paused_at?: string /* RFC3339 */;
+  pause_expires_at?: string /* RFC3339 */;
+  /**
+   * PausedMemoryBytes is what the paused box's memory file holds on its
+   * engine's disk. Recorded, not billed.
+   */
+  paused_memory_bytes?: number /* int64 */;
+  /**
+   * ProcessesLostAt is when a resume could not restore the box's memory
+   * (its engine gone, the snapshot lost or not loaded) and the sandbox
+   * started cold instead; status_reason says so too. Cleared at the
+   * next pause.
+   */
+  processes_lost_at?: string /* RFC3339 */;
+  /**
+   * PauseFailedAt is when its last pause failed: the box ran on, and an
+   * idle sandbox is stopped rather than paused again. Cleared at the
+   * next pause, and at a new start.
+   */
+  pause_failed_at?: string /* RFC3339 */;
 }
 /**
  * SandboxFileKind is what a path on a sandbox is.
@@ -7148,7 +7323,18 @@ export interface SandboxLimitsDTO {
   limits: ResourceUsage[];
   vcpus_per_sandbox: SandboxRange;
   memory_mib: SandboxRange;
+  /**
+   * DiskMiB's max is the standard max. BigDiskMaxMiB, when set, is
+   * the largest disk a sandbox may ask for: one above the standard max
+   * runs only on the platform's big-disk engines. Unset, none is set up.
+   */
   disk_mib: SandboxRange;
+  big_disk_max_mib?: number /* int64 */;
+  /**
+   * GPUs is how many GPUs one sandbox may ask for
+   * (CreateSandboxRequest.GPU): none by default.
+   */
+  gpus_per_sandbox: SandboxRange;
   /**
    * IdleTimeout* are in seconds.
    */
@@ -7324,6 +7510,116 @@ export const SandboxSnapshotStoreFailed: SandboxSnapshotStoreStatus = "failed";
  * To expose a type to SDK consumers: reference it in this struct.
  */
 export interface SDKTypes {
+}
+/**
+ * OTPStatusResponse is GET /auth/otp/status: for a pending sign-in (by
+ * challenge_token) or the session cookie, whether a second factor is
+ * asked for and which ones may answer, the default first.
+ */
+export interface OTPStatusResponse {
+  required: boolean;
+  verified: boolean;
+  methods?: SecondFactor[];
+  reauth_until?: string /* RFC3339 */;
+}
+/**
+ * PasskeyAssertion is a finished WebAuthn assertion: the ceremony it
+ * answers and the credential the browser produced
+ * (PublicKeyCredential.toJSON()).
+ */
+export interface PasskeyAssertion {
+  ceremony_id: string;
+  credential: any;
+}
+/**
+ * VerifySecondFactorRequest is POST /auth/otp/verify: with a challenge
+ * token it finishes a pending sign-in, without one it re-authenticates the
+ * session cookie, or the sign-in of an own app's attested bearer token (its
+ * proof record). Method picks how; empty means the default offered. Code
+ * carries an authenticator, emailed or recovery code; Assertion a passkey
+ * (from an own app: an ASAuthorization assertion begun at
+ * /auth/passkey/assert/begin with the same token).
+ */
+export interface VerifySecondFactorRequest {
+  challenge_token?: string;
+  method?: SecondFactor;
+  code?: string;
+  assertion?: PasskeyAssertion;
+  /**
+   * Action, with the session cookie or an own app's token, asks for a step-up for that one
+   * action (and Target, when the refusal named one) instead of a re-auth
+   * window: the answer carries a single-use step_up_token the retried
+   * request sends as X-Step-Up.
+   */
+  action?: StepUpAction;
+  target?: string;
+}
+/**
+ * StepUpRequiredMeta is the meta of the 403 otp_required a step-up answers
+ * with (problem type …/otp_required): the second factors that may answer
+ * it, the default first, and the action and target to verify for. The
+ * person proves one at POST /auth/otp/verify (VerifySecondFactorRequest
+ * with Action and Target) and sends the request again with the
+ * StepUpResponse's token as the X-Step-Up header. The browser's session
+ * cookie and an attested token of the platform's own apps are asked it;
+ * any other credential is refused with browser_session_required instead.
+ */
+export interface StepUpRequiredMeta {
+  methods: SecondFactor[];
+  action: StepUpAction;
+  target?: string;
+  /**
+   * StepUp is always true here: a re-auth's otp_required (or an admin
+   * power or store refusal) carries no action and is answered by a
+   * verify without one, which mints no token.
+   */
+  step_up: boolean;
+  /**
+   * CodeSent, for an account answered with an emailed code: whether this
+   * refusal sent one (false: one for this action is already pending, or
+   * codes were asked for too often: RetryAfter seconds until one may be).
+   */
+  code_sent?: boolean;
+  retry_after?: number /* int */;
+}
+/**
+ * StepUpResponse is POST /auth/otp/verify for a step-up: the token the
+ * retried request sends as the X-Step-Up header, good once, until
+ * ExpiresAt, for Action (and Target) only.
+ */
+export interface StepUpResponse {
+  success: boolean;
+  step_up_token: string;
+  action: StepUpAction;
+  target?: string;
+  expires_at: string /* RFC3339 */;
+}
+/**
+ * PasskeyAssertBeginRequest is POST /auth/passkey/assert/begin: for a
+ * pending sign-in (challenge_token), the session cookie, or an own app's
+ * attested bearer token (an empty body: a ceremony checked against the
+ * native origin https://<RP ID>).
+ */
+export interface PasskeyAssertBeginRequest {
+  challenge_token?: string;
+}
+/**
+ * PasskeyBeginResponse begins a ceremony: the options for
+ * navigator.credentials.create or .get (PublicKeyCredentialCreationOptions
+ * or RequestOptions in their JSON form) and the ceremony id the finish
+ * step echoes. The ceremony expires in five minutes.
+ */
+export interface PasskeyBeginResponse {
+  ceremony_id: string;
+  options: any;
+}
+/**
+ * PasskeyRegisterFinishRequest is POST /auth/passkey/register/finish.
+ */
+export interface PasskeyRegisterFinishRequest {
+  ceremony_id: string;
+  name?: string;
+  credential: any;
 }
 /**
  * SecretDTO for API responses - VALUE IS NEVER EXPOSED
@@ -10912,7 +11208,12 @@ export const TeamInviteStatusAccepted: TeamInviteStatus = "accepted";
 export const TeamInviteStatusDeclined: TeamInviteStatus = "declined";
 export const TeamInviteStatusExpired: TeamInviteStatus = "expired";
 export const TeamInviteStatusRevoked: TeamInviteStatus = "revoked";
-export type RefRouteType = "app" | "agent" | "skill" | "url";
+export type RefRouteType =
+  | "app"
+  | "agent"
+  | "skill"
+  | "url"
+  | "namespace";
 export const RefRouteTypeApp: RefRouteType = "app";
 export const RefRouteTypeAgent: RefRouteType = "agent";
 export const RefRouteTypeSkill: RefRouteType = "skill";
@@ -10921,6 +11222,13 @@ export const RefRouteTypeSkill: RefRouteType = "skill";
  * /docs/api/sdk/files). Alias and target are literal paths, not refs.
  */
 export const RefRouteTypeURL: RefRouteType = "url";
+/**
+ * RefRouteTypeNamespace moves a whole namespace: alias "infsh", target
+ * "maku". Every app, agent and skill ref under the alias resolves under
+ * the target when no route of its own matches, and the alias stays
+ * reserved so no team can take the old handle.
+ */
+export const RefRouteTypeNamespace: RefRouteType = "namespace";
 export type RefRouteMode = "rewrite" | "redirect";
 export const RefRouteModeRewrite: RefRouteMode = "rewrite";
 export const RefRouteModeRedirect: RefRouteMode = "redirect";
@@ -11319,7 +11627,8 @@ export type NotificationType =
   | "entitlement_request"
   | "approval_request"
   | "form_submission"
-  | "form_digest";
+  | "form_digest"
+  | "trigger_paused";
 /**
  * Billing notifications
  */
@@ -11382,6 +11691,10 @@ export const NotificationTypeApprovalRequest: NotificationType = "approval_reque
  */
 export const NotificationTypeFormSubmission: NotificationType = "form_submission";
 export const NotificationTypeFormDigest: NotificationType = "form_digest";
+/**
+ * Trigger notifications, to a trigger's owner
+ */
+export const NotificationTypeTriggerPaused: NotificationType = "trigger_paused";
 /**
  * NotificationStatus represents the status of a notification
  */
