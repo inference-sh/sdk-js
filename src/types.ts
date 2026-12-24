@@ -2308,6 +2308,12 @@ export interface DeployWarning {
    */
   function?: string;
   message: string;
+  /**
+   * Action is what clears the warning, when one action does (saving a
+   * provider's key for the workspace: set_secret with Provider and
+   * Workspace).
+   */
+  action?: ErrorActionMeta;
 }
 /**
  * LicenseRecordDTO is the API response for a license record.
@@ -4280,7 +4286,9 @@ export const EngineCapabilityEgressDecide: EngineCapability = "egress_decide";
  * holds no worker, sized by the start, and refuses one it has no room
  * for (SandboxBoxReasonNoRoom). The API then places sandboxes there by
  * size, against the engine's capacity, instead of leasing a worker
- * (INF-1158).
+ * (INF-1158). Only an engine the API put on sized sandboxes says it
+ * (EngineRegisterResponse.SizedSandboxes), and the API keeps it only of
+ * an engine setting sandboxes.sized_engines names.
  */
 export const EngineCapabilitySizedSandboxes: EngineCapability = "sized_sandboxes";
 /**
@@ -4875,7 +4883,7 @@ export const ErrorCodeMCPAuthExpired: ErrorCode = "mcp_auth_expired";
  */
 export const ErrorCodeMCPInsufficientScope: ErrorCode = "mcp_insufficient_scope";
 /**
- * Admin elevation ("belt admin elevate"). AdminSessionRequired (403): a
+ * Admin elevation (POST /auth/elevate). AdminSessionRequired (403): a
  * platform admin's credential that carries no admin power reached an
  * admin route; a CLI login gets it by elevating. CLISessionRequired
  * (403): only a CLI login may ask to be elevated. AdminRequired (403):
@@ -5085,12 +5093,103 @@ export interface VisibilityNotAllowedMeta {
 export interface ScopeRefusedMeta {
   required_scope: Scope;
   /**
+   * Action is what clears the refusal, when the caller can act on it:
+   * grant_scope (add RequiredScope to this credential: a CLI login's
+   * scope grant, an API key's holder at /settings/keys/<id>) or login
+   * (sign in as the account holder, or approve the login again with
+   * RequiredScope). Empty when nothing the caller does would help.
+   */
+  action?: ErrorAction;
+  /**
    * APIKeyID is the id of the API key the request was made with, when it
    * was one and the scope is one a key may hold (insufficient_scope): its
    * holder adds the scope at /settings/keys/<id>?grant=<scope>. Never set
    * for another credential.
    */
   api_key_id?: string;
+}
+/**
+ * ErrorAction is the one thing a caller can do to clear an error
+ * (ErrorActionMeta.Action, ScopeRefusedMeta.Action). The detail says it in
+ * plain words; a client renders the action its own way (a button, a
+ * command it prints). The set is closed: a client that does not know a
+ * value shows the detail.
+ */
+export type ErrorAction =
+  | "grant_scope"
+  | "elevate_admin"
+  | "login"
+  | "update_cli"
+  | "set_secret"
+  | "connect_mcp";
+/**
+ * ErrorActionGrantScope: add RequiredScope to the credential the
+ * request was made with (a CLI login's scope grant, POST
+ * /device/auth/grant; an API key's holder adds it to the key).
+ */
+export const ErrorActionGrantScope: ErrorAction = "grant_scope";
+/**
+ * ErrorActionElevateAdmin: a platform admin's CLI login asks for admin
+ * access (POST /auth/elevate) and approves it from their own sign-in.
+ */
+export const ErrorActionElevateAdmin: ErrorAction = "elevate_admin";
+/**
+ * ErrorActionLogin: sign in again (a new CLI login, or the account
+ * holder's own sign-in). With RequiredScope, approve that scope on it.
+ */
+export const ErrorActionLogin: ErrorAction = "login";
+/**
+ * ErrorActionUpdateCLI: update the CLI on Remote (its daemon) to
+ * MinVersion or later; with no Remote, the caller's own CLI.
+ */
+export const ErrorActionUpdateCLI: ErrorAction = "update_cli";
+/**
+ * ErrorActionSetSecret: save the secret Secret, or with Provider a key
+ * for that provider; Workspace saves it for the workspace rather than
+ * the person.
+ */
+export const ErrorActionSetSecret: ErrorAction = "set_secret";
+/**
+ * ErrorActionConnectMCP: connect the MCP server Server from the
+ * workspace once, so its tools are listed.
+ */
+export const ErrorActionConnectMCP: ErrorAction = "connect_mcp";
+/**
+ * ErrorActionMeta is the meta of an error, or the action of a warning or
+ * finding, that one action clears: the action and what it takes. Only the
+ * fields the action names are set.
+ */
+export interface ErrorActionMeta {
+  action: ErrorAction;
+  /**
+   * RequiredScope: grant_scope, login.
+   */
+  required_scope?: Scope;
+  /**
+   * Secret: set_secret, the secret's name (OPENAI_API_KEY).
+   */
+  secret?: string;
+  /**
+   * Provider: set_secret, the provider whose key to save.
+   */
+  provider?: string;
+  /**
+   * Workspace: set_secret, save it as the workspace's, not the person's.
+   */
+  workspace?: boolean;
+  /**
+   * Server: connect_mcp, the server's slug.
+   */
+  server?: string;
+  /**
+   * Remote: update_cli, the remote whose CLI is too old (its id), empty
+   * for the caller's own CLI.
+   */
+  remote?: string;
+  /**
+   * MinVersion: update_cli, the first version that does it.
+   */
+  min_version?: string;
 }
 /**
  * MCPInsufficientScopeMeta is the meta of an mcp_insufficient_scope error:
@@ -7345,6 +7444,204 @@ export interface SandboxLimitsDTO {
    * DiskKeptFor is how long a stopped sandbox's disk is kept, in seconds.
    */
   disk_kept_for: number /* int64 */;
+}
+/**
+ * DesktopActionKind is what a desktop action does.
+ */
+export type DesktopActionKind =
+  | "screenshot"
+  | "move"
+  | "click"
+  | "down"
+  | "up"
+  | "drag"
+  | "scroll"
+  | "type"
+  | "key";
+/**
+ * DesktopActionScreenshot takes a screenshot (of Region, when set).
+ */
+export const DesktopActionScreenshot: DesktopActionKind = "screenshot";
+/**
+ * DesktopActionMove moves the pointer to X, Y.
+ */
+export const DesktopActionMove: DesktopActionKind = "move";
+/**
+ * DesktopActionClick clicks Button Count times, at X, Y when set.
+ */
+export const DesktopActionClick: DesktopActionKind = "click";
+/**
+ * DesktopActionDown presses Button and holds it, at X, Y when set.
+ */
+export const DesktopActionDown: DesktopActionKind = "down";
+/**
+ * DesktopActionUp releases Button, at X, Y when set.
+ */
+export const DesktopActionUp: DesktopActionKind = "up";
+/**
+ * DesktopActionDrag presses the left button at X, Y, moves to ToX, ToY and
+ * releases it.
+ */
+export const DesktopActionDrag: DesktopActionKind = "drag";
+/**
+ * DesktopActionScroll turns the wheel Amount clicks in Direction, at X, Y
+ * when set.
+ */
+export const DesktopActionScroll: DesktopActionKind = "scroll";
+/**
+ * DesktopActionType types Text.
+ */
+export const DesktopActionType: DesktopActionKind = "type";
+/**
+ * DesktopActionKey presses Keys, Repeat times or held for HoldMs.
+ */
+export const DesktopActionKey: DesktopActionKind = "key";
+/**
+ * DesktopAction is one action on a sandbox's desktop. Each kind reads its
+ * own fields.
+ */
+export interface DesktopAction {
+  kind: DesktopActionKind;
+  /**
+   * X, Y: where, in screenshot pixels. Required by move and drag;
+   * click, down, up and scroll act where the pointer is when unset.
+   */
+  x?: number /* int */;
+  y?: number /* int */;
+  /**
+   * ToX, ToY: where a drag ends.
+   */
+  to_x?: number /* int */;
+  to_y?: number /* int */;
+  /**
+   * Button: left (default), middle or right. click, down, up.
+   */
+  button?: string;
+  /**
+   * Count: clicks, 1 (default) to 3 (a double or triple click).
+   */
+  count?: number /* int */;
+  /**
+   * Direction: up, down, left or right. scroll.
+   */
+  direction?: string;
+  /**
+   * Amount: wheel clicks, 1 to 50 (default 3). scroll.
+   */
+  amount?: number /* int */;
+  /**
+   * Text: what type types.
+   */
+  text?: string;
+  /**
+   * Keys: for key, xdotool key names, combos joined by + and several
+   * separated by spaces ("ctrl+l", "Return", "ctrl+shift+t"); for click
+   * and scroll, modifiers held during it ("shift", "ctrl").
+   */
+  keys?: string;
+  /**
+   * Repeat: how many times key presses Keys, 1 (default) to 50.
+   */
+  repeat?: number /* int */;
+  /**
+   * HoldMs: key holds Keys down this long, up to 10000 ms, in place of a
+   * press.
+   */
+  hold_ms?: number /* int */;
+  /**
+   * Region: screenshot only this part of the screen, in screenshot
+   * pixels, at up to MaxSide on its long side (a zoom).
+   */
+  region?: DesktopRegion;
+  /**
+   * Screenshot: also return a screenshot taken after the action.
+   */
+  screenshot?: boolean;
+  /**
+   * MaxSide: the long side of the screenshot and of the coordinate space,
+   * in pixels (DesktopDefaultMaxSide when unset; at most the screen's).
+   */
+  max_side?: number /* int */;
+}
+/**
+ * DesktopRegion is a rectangle on the screen, in screenshot pixels.
+ */
+export interface DesktopRegion {
+  x: number /* int */;
+  y: number /* int */;
+  w: number /* int */;
+  h: number /* int */;
+}
+/**
+ * DesktopSize is a width and height in pixels.
+ */
+export interface DesktopSize {
+  w: number /* int */;
+  h: number /* int */;
+}
+/**
+ * DesktopPoint is a position in screenshot pixels.
+ */
+export interface DesktopPoint {
+  x: number /* int */;
+  y: number /* int */;
+}
+/**
+ * DesktopResult is what a desktop action answers: the facts every action
+ * reports, and the screenshot when one was taken.
+ */
+export interface DesktopResult {
+  /**
+   * Screen is the real screen's size; Image the coordinate space every
+   * x and y is in (the screen scaled to MaxSide).
+   */
+  screen: DesktopSize;
+  image: DesktopSize;
+  /**
+   * Cursor is where the pointer is after the action.
+   */
+  cursor: DesktopPoint;
+  /**
+   * Started: the desktop was not running and was started for this action.
+   */
+  started?: boolean;
+  /**
+   * Resumed: the sandbox was paused and was resumed for this action.
+   */
+  resumed?: boolean;
+  /**
+   * Screenshot is the screenshot, when the action took one.
+   */
+  screenshot?: DesktopScreenshot;
+}
+/**
+ * DesktopScreenshot is a screenshot an action took: a JPEG of W by H
+ * pixels, Size bytes.
+ */
+export interface DesktopScreenshot {
+  w: number /* int */;
+  h: number /* int */;
+  size: number /* int64 */;
+  content_type: string;
+  /**
+   * Data is the image, base64, in a REST answer.
+   */
+  data?: string;
+}
+/**
+ * DesktopUpload is the input of the run that uploads an action's screenshot
+ * (Args DesktopUploadArg): the action's run, whose screenshot the box
+ * keeps until then, and the upload URL minted for its size.
+ */
+export interface DesktopUpload {
+  shot: string;
+  url: string;
+}
+/**
+ * DesktopTypes is a phantom type for gotypegen dependency tracing: the
+ * desktop's request, answer and enum for the SDKs and belt.
+ */
+export interface DesktopTypes {
 }
 /**
  * SandboxPortRequest opens a sandbox's port on its own HTTPS URL

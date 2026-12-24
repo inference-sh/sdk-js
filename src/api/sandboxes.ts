@@ -7,6 +7,8 @@ import {
   CreateSandboxRequest,
   CursorListRequest,
   CursorListResponse,
+  DesktopAction,
+  DesktopResult,
   EgressGrantDTO,
   EnforcementMode,
   EntitlementType,
@@ -574,6 +576,18 @@ export class SandboxesAPI {
   async requestGrant(id: string, provider: string): Promise<Response<EgressGrantDTO>> {
     return this.http.request<EgressGrantDTO>('post', `/sandboxes/${encodeURIComponent(id)}/grants/requests`, {
       data: { provider } satisfies SandboxGrantRequestBody,
+    });
+  }
+
+  /**
+   * Do one action on a sandbox's desktop (computer use): a screenshot, the
+   * pointer, the keyboard. Coordinates are screenshot pixels. Resolves once
+   * it is done, with a DesktopResult whose `screenshot.data` is the JPEG,
+   * base64, when one was taken.
+   */
+  async desktopAct(id: string, action: DesktopAction): Promise<Response<DesktopResult>> {
+    return this.http.request<DesktopResult>('post', `/sandboxes/${encodeURIComponent(id)}/desktop/actions`, {
+      data: action,
     });
   }
 
