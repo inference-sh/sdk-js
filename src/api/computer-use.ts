@@ -55,21 +55,21 @@ export function computerAction(input: ComputerToolInput, maxSide?: number): { ac
   const xy = at ? { x: at[0], y: at[1] } : {};
   const click = CLICKS[input.action];
   if (click) {
-    a = { kind: 'click', button: click[0], count: click[1], ...xy, ...(input.text ? { keys: input.text } : {}), screenshot: true };
+    a = { kind: 'click', button: click[0], count: click[1], ...xy, ...(input.text ? { keys: input.text } : {}) };
   } else {
     switch (input.action) {
       case 'mouse_move':
-        a = { kind: 'move', ...xy, screenshot: true };
+        a = { kind: 'move', ...xy };
         break;
       case 'left_click_drag': {
         const [x, y] = point(input.start_coordinate, 'start_coordinate');
         const [toX, toY] = point(input.coordinate, 'coordinate');
-        a = { kind: 'drag', x, y, to_x: toX, to_y: toY, screenshot: true };
+        a = { kind: 'drag', x, y, to_x: toX, to_y: toY };
         break;
       }
       case 'left_mouse_down':
       case 'left_mouse_up':
-        a = { kind: input.action === 'left_mouse_down' ? 'down' : 'up', ...xy, screenshot: true };
+        a = { kind: input.action === 'left_mouse_down' ? 'down' : 'up', ...xy };
         break;
       case 'scroll':
         a = {
@@ -78,17 +78,16 @@ export function computerAction(input: ComputerToolInput, maxSide?: number): { ac
           direction: input.scroll_direction ?? 'down',
           amount: input.scroll_amount ?? 3,
           ...(input.text ? { keys: input.text } : {}),
-          screenshot: true,
         };
         break;
       case 'type':
-        a = { kind: 'type', text: input.text ?? '', screenshot: true };
+        a = { kind: 'type', text: input.text ?? '' };
         break;
       case 'key':
-        a = { kind: 'key', keys: input.text ?? '', screenshot: true };
+        a = { kind: 'key', keys: input.text ?? '' };
         break;
       case 'hold_key':
-        a = { kind: 'key', keys: input.text ?? '', hold_ms: Math.round((input.duration ?? 1) * 1000), screenshot: true };
+        a = { kind: 'key', keys: input.text ?? '', hold_ms: Math.round((input.duration ?? 1) * 1000) };
         break;
       case 'wait':
         pauseMs = Math.round((input.duration ?? 1) * 1000);
@@ -107,6 +106,10 @@ export function computerAction(input: ComputerToolInput, maxSide?: number): { ac
       default:
         throw new SandboxError(`unknown computer action ${JSON.stringify(input.action)}`);
     }
+  }
+  // Every input action returns the screen after it.
+  if (a.kind !== 'screenshot') {
+    a.screenshot = true;
   }
   if (maxSide) {
     a.max_side = maxSide;
