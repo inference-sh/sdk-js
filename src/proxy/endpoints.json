@@ -209,6 +209,7 @@
         "credentials:read",
         "engine_self",
         "knowledge:read",
+        "projects:read",
         "remotes:execute",
         "remotes:read",
         "secrets:reveal"
