@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.61.0] - 2026-12-28
+
+Types from api-v1821 (api de0c3b109).
+
+### Added
+- API key pause: `ApiKeyDTO.paused_at` and `paused_reason`; `ErrorCode` `api_key_paused` (`ErrorCodeAPIKeyPaused`).
+- Engine allocation: `EngineDTO.allocation` (`EngineAllocation`, `AllocationAmount`, `AllocationRoom`, `AllocationSlots`, `AllocationGPUs`, `AllocationSandboxGPUs`, `AllocationNewSandboxes`, `AllocationOthers`; `AllocationUnit`, `AllocationTakes`, `AllocationRefusal`).
+- Sandbox disk policy: `EngineCapacity.sandbox_disk` (`SandboxDisk`, `SandboxDiskPolicy`, `SandboxDiskKept`, `SandboxDiskLimit`); `EngineCapability` `sandbox_disk_policy` and `sandbox_prewarm`.
+- `StartSandboxRequest.wait_for_start_slot` and `CreateSandboxRequest.wait_for_start_slot`.
+- `InternalToolsConfig.sandbox`.
+- `SandboxGPUDefault`; `EntitlementResource` `sandbox_gpus`; `NotificationType` `account_deletion`.
+- Proxy endpoints: one more route accepts the `projects:read` scope.
+
+### Changed
+- `SandboxLimitsDTO.gpu_default` is a required field; code that builds a `SandboxLimitsDTO` literal must set it.
+
 ## [0.59.0] - 2026-12-24
 
 Types from api-v1799 (api 677460905); earlier entries below from api-v1769 (api 0339199ab).
