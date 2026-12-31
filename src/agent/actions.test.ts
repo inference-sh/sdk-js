@@ -789,6 +789,33 @@ describe('createActions', () => {
       expect(pollInstances[0].start).toHaveBeenCalled();
     });
 
+    it('polling refetches the chat when updated_at moves while the status stays (a card answered elsewhere)', async () => {
+      const { ctx } = createTestContext({ getStreamEnabled: () => false });
+      const { internalActions } = createActions(ctx);
+
+      internalActions.streamChat('chat-full-id-123');
+      await flush();
+      const poller = pollInstances[0];
+      mockAgentApi.fetchChat.mockClear();
+
+      const asked = { status: 'input_required', updated_at: '2026-12-31T10:00:00Z' };
+      await poller.options.onData?.(asked as never);
+      expect(mockAgentApi.fetchChat).toHaveBeenCalledTimes(1);
+
+      // Nothing moved: no refetch.
+      await poller.options.onData?.({ ...asked } as never);
+      expect(mockAgentApi.fetchChat).toHaveBeenCalledTimes(1);
+
+      // The card was answered in another tab: still input_required (another
+      // card waits), updated_at moved.
+      await poller.options.onData?.({ ...asked, updated_at: '2026-12-31T10:00:05Z' } as never);
+      expect(mockAgentApi.fetchChat).toHaveBeenCalledTimes(2);
+
+      // The status changing still refetches.
+      await poller.options.onData?.({ status: ChatStatusIdle, updated_at: '2026-12-31T10:00:05Z' } as never);
+      expect(mockAgentApi.fetchChat).toHaveBeenCalledTimes(3);
+    });
+
     it('should stop an existing stream manager before starting a new connection', async () => {
       const { ctx, dispatch } = createTestContext();
       const { internalActions } = createActions(ctx);

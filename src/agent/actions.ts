@@ -367,7 +367,11 @@ export function createActions(ctx: ActionsContext): ActionsResult {
     // chat, retired) drops what it fetched.
     const generation = streamGeneration;
     const isCurrent = () => !retired && generation === streamGeneration;
-    let prevStatus: string | null = null;
+    // What the last fetch saw: the status and updated_at. A card raised or
+    // answered elsewhere leaves the status as it was (input_required) and
+    // moves updated_at (the api touches the chat whenever its pending
+    // interrupts change), so either one changing refetches the chat.
+    let prevSeen: string | null = null;
 
     const manager = new PollManager<ResourceStatusDTO>({
       pollFunction: async () => {
@@ -377,10 +381,11 @@ export function createActions(ctx: ActionsContext): ActionsResult {
       intervalMs: getPollIntervalMs(),
       onData: async (statusData) => {
         if (!isCurrent()) return;
-        if (statusData.status === prevStatus) return;
-        prevStatus = statusData.status as string;
+        const seen = `${statusData.status}|${statusData.updated_at ?? ''}`;
+        if (seen === prevSeen) return;
+        prevSeen = seen;
 
-        // Status changed — fetch chat (fetchChat loads messages)
+        // Status or updated_at changed: fetch chat (fetchChat loads messages)
         try {
           const chat = await api.fetchChat(apiClient(), id);
           if (!isCurrent()) return;
