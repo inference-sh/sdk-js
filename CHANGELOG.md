@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.61.1] - 2026-12-31
+
+### Fixed
+- Agent chat polling refetches the chat when its status changes, and when `updated_at` moves while the chat is awaiting input, so approval cards raised or answered elsewhere show up without a reload (sdk-js#897).
+
 ## [0.61.0] - 2026-12-28
 
 Types from api-v1821 (api de0c3b109).
