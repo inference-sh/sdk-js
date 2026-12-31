@@ -7,6 +7,7 @@
 
 import type { AgentRunDTO, ChatDTO, ChatMessageDTO, ChatSettingsRequest, DeltaEvent, ElicitResult, ResourceStatusDTO } from '../types.js';
 import {
+  ChatStatusAwaitingInput,
   ToolInvocationStatusAwaitingInput,
   ToolInvocationStatusInProgress,
   ToolTypeClient,
@@ -367,11 +368,14 @@ export function createActions(ctx: ActionsContext): ActionsResult {
     // chat, retired) drops what it fetched.
     const generation = streamGeneration;
     const isCurrent = () => !retired && generation === streamGeneration;
-    // What the last fetch saw: the status and updated_at. A card raised or
-    // answered elsewhere leaves the status as it was (input_required) and
-    // moves updated_at (the api touches the chat whenever its pending
-    // interrupts change), so either one changing refetches the chat.
-    let prevSeen: string | null = null;
+    // What the last fetch saw. A status change refetches the chat. While the
+    // chat waits on a person (awaiting_input) the status stays put when a
+    // card is raised or answered elsewhere, so there updated_at moving
+    // refetches too; the api derives it from the chat and its surfaced
+    // interrupts. During a turn every message moves updated_at, so it is
+    // ignored outside awaiting_input.
+    let prevStatus: unknown;
+    let prevUpdatedAt: string | undefined;
 
     const manager = new PollManager<ResourceStatusDTO>({
       pollFunction: async () => {
@@ -381,11 +385,14 @@ export function createActions(ctx: ActionsContext): ActionsResult {
       intervalMs: getPollIntervalMs(),
       onData: async (statusData) => {
         if (!isCurrent()) return;
-        const seen = `${statusData.status}|${statusData.updated_at ?? ''}`;
-        if (seen === prevSeen) return;
-        prevSeen = seen;
+        const statusChanged = statusData.status !== prevStatus;
+        const interruptsMoved =
+          statusData.status === ChatStatusAwaitingInput && statusData.updated_at !== prevUpdatedAt;
+        prevStatus = statusData.status;
+        prevUpdatedAt = statusData.updated_at;
+        if (!statusChanged && !interruptsMoved) return;
 
-        // Status or updated_at changed: fetch chat (fetchChat loads messages)
+        // Fetch the chat (fetchChat loads messages)
         try {
           const chat = await api.fetchChat(apiClient(), id);
           if (!isCurrent()) return;

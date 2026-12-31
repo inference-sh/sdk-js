@@ -1,4 +1,5 @@
 import {
+  ChatStatusAwaitingInput,
   ChatStatusBusy,
   ChatStatusCompleted,
   ChatStatusIdle,
@@ -789,7 +790,7 @@ describe('createActions', () => {
       expect(pollInstances[0].start).toHaveBeenCalled();
     });
 
-    it('polling refetches the chat when updated_at moves while the status stays (a card answered elsewhere)', async () => {
+    it('polling refetches on a status change, and on updated_at only while awaiting input (a card answered elsewhere)', async () => {
       const { ctx } = createTestContext({ getStreamEnabled: () => false });
       const { internalActions } = createActions(ctx);
 
@@ -798,22 +799,30 @@ describe('createActions', () => {
       const poller = pollInstances[0];
       mockAgentApi.fetchChat.mockClear();
 
-      const asked = { status: 'input_required', updated_at: '2026-12-31T10:00:00Z' };
-      await poller.options.onData?.(asked as never);
+      // Mid-turn every message moves updated_at: one refetch for the status,
+      // none for the updated_at moves.
+      await poller.options.onData?.({ status: ChatStatusBusy, updated_at: '2026-12-31T10:00:00Z' } as never);
       expect(mockAgentApi.fetchChat).toHaveBeenCalledTimes(1);
+      await poller.options.onData?.({ status: ChatStatusBusy, updated_at: '2026-12-31T10:00:01Z' } as never);
+      await poller.options.onData?.({ status: ChatStatusBusy, updated_at: '2026-12-31T10:00:02Z' } as never);
+      expect(mockAgentApi.fetchChat).toHaveBeenCalledTimes(1);
+
+      // The status changing refetches.
+      const asked = { status: ChatStatusAwaitingInput, updated_at: '2026-12-31T10:00:03Z' };
+      await poller.options.onData?.(asked as never);
+      expect(mockAgentApi.fetchChat).toHaveBeenCalledTimes(2);
 
       // Nothing moved: no refetch.
       await poller.options.onData?.({ ...asked } as never);
-      expect(mockAgentApi.fetchChat).toHaveBeenCalledTimes(1);
-
-      // The card was answered in another tab: still input_required (another
-      // card waits), updated_at moved.
-      await poller.options.onData?.({ ...asked, updated_at: '2026-12-31T10:00:05Z' } as never);
       expect(mockAgentApi.fetchChat).toHaveBeenCalledTimes(2);
 
-      // The status changing still refetches.
-      await poller.options.onData?.({ status: ChatStatusIdle, updated_at: '2026-12-31T10:00:05Z' } as never);
+      // The card was answered in another tab: still awaiting input (another
+      // card waits), updated_at moved.
+      await poller.options.onData?.({ ...asked, updated_at: '2026-12-31T10:00:05Z' } as never);
       expect(mockAgentApi.fetchChat).toHaveBeenCalledTimes(3);
+
+      await poller.options.onData?.({ status: ChatStatusIdle, updated_at: '2026-12-31T10:00:05Z' } as never);
+      expect(mockAgentApi.fetchChat).toHaveBeenCalledTimes(4);
     });
 
     it('should stop an existing stream manager before starting a new connection', async () => {
