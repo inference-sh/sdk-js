@@ -284,6 +284,12 @@ export type StreamableManagerOptions<T> = StreamableSource & {
   /** With `reconnect`: the stream failed and the manager retries after `delayMs`. */
   onRetry?: (error: Error, attempt: number, delayMs: number) => void;
   /**
+   * With `reconnect`: the first attempt connected. Events sent between the
+   * caller's own fetch and now are lost; the manager waits for the returned
+   * promise as it does for onReconnect.
+   */
+  onConnect?: () => void | Promise<void>;
+  /**
    * With `reconnect`: a retry got a new connection. Events sent while the
    * stream was down are lost, so this is where the caller fetches the current
    * state. The manager reads the new stream only after the returned promise
@@ -432,10 +438,12 @@ export class StreamableManager<T> {
         signal,
       );
 
-      if (retry > 0 && this.options.onReconnect) {
+      const { reconnect, onConnect, onReconnect } = this.options;
+      const opened = retry > 0 ? onReconnect && (() => onReconnect(retry)) : reconnect ? onConnect : undefined;
+      if (opened) {
         disarm();
         try {
-          await this.options.onReconnect(retry);
+          await opened();
         } catch (err) {
           quietly(() => body.cancel?.());
           throw err;
