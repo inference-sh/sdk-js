@@ -8,6 +8,7 @@ import {
   AgentRunStateInputRequired,
   AgentRunStateAuthRequired,
   AgentRunStateCompleted,
+  ChatMessageRoleUser,
   ChatMessageStatusReady,
   ToolInvocationStatusAwaitingInput,
   ToolInvocationStatusInProgress,
@@ -18,7 +19,7 @@ import {
   HookEventToolCall,
   HookHandlerGate,
 } from '../types.js';
-import type { ActionsContext, AgentOptions, UpdateManager } from './types.js';
+import type { ActionsContext, AgentChatState, AgentOptions, UpdateManager } from './types.js';
 import type { ChatDTO, ChatMessageDTO, AgentRunDTO } from '../types.js';
 
 const workingRun = { state: AgentRunStateWorking } as AgentRunDTO;
@@ -29,6 +30,7 @@ const completedRun = { state: AgentRunStateCompleted } as AgentRunDTO;
 import { actionsFor, createActions, getClientToolHandlers } from './actions.js';
 import { InferenceError } from '../http/errors.js';
 import * as agentApi from './api.js';
+import { chatReducer, initialState } from './reducer.js';
 import { PollManager } from '../http/poll.js';
 import { StreamableManager } from '../http/streamable.js';
 
@@ -1038,6 +1040,88 @@ describe('createActions', () => {
       pollInstances[0].options.onError?.(pollError);
 
       expect(onError).toHaveBeenCalledWith(pollError);
+    });
+  });
+
+  // A message sent while the agent waits ends the wait, so the server takes it
+  // up (queued -> ready) within about 100 ms of storing it.
+  describe('a queued message taken up at once', () => {
+    const busyChat = (status: string | null) => ({
+      ...idleChat,
+      status: ChatStatusBusy,
+      active_run: workingRun,
+      chat_messages: status ? [makeMessage({ id: 'u1', chat_id: 'chat-short-full', role: ChatMessageRoleUser, content: [], status })] : [],
+    }) as unknown as ChatDTO;
+
+    /** A context whose state is the real reducer's. */
+    const withState = (overrides: Partial<ActionsContext> = {}) => {
+      let state: AgentChatState = { ...initialState, chatId: 'chat-short' };
+      const made = createTestContext({
+        dispatch: (action) => { state = chatReducer(state, action); },
+        getState: () => state,
+        ...overrides,
+      });
+      return { ...made, statusOf: (id: string) => state.messages.find((m) => m.id === id)?.status };
+    };
+
+    it('is read again once the first stream connects', async () => {
+      const { ctx, statusOf } = withState();
+      mockAgentApi.fetchChat.mockResolvedValueOnce(busyChat('queued'));
+      createActions(ctx).internalActions.streamChat('chat-full-id-123');
+      await flush();
+      expect(statusOf('u1')).toBe('queued');
+
+      // Taken up after the fetch and before the stream was open: no event.
+      mockAgentApi.fetchChat.mockResolvedValueOnce(busyChat('ready'));
+      await streamInstances[0].options.onConnect?.();
+      expect(statusOf('u1')).toBe('ready');
+    });
+
+    it('an idle chat is not read twice on open', async () => {
+      const { ctx } = withState();
+      mockAgentApi.fetchChat.mockResolvedValueOnce(idleChat);
+      createActions(ctx).internalActions.streamChat('chat-full-id-123');
+      await flush();
+      await streamInstances[0].options.onConnect?.();
+      expect(mockAgentApi.fetchChat).toHaveBeenCalledTimes(1);
+    });
+
+    it('polling: a send response older than the last refetch does not put it back in the queue', async () => {
+      const { ctx, statusOf } = withState({ getStreamEnabled: () => false });
+      const { internalActions, publicActions } = createActions(ctx);
+      mockAgentApi.fetchChat.mockResolvedValueOnce(busyChat(null));
+      internalActions.streamChat('chat-full-id-123');
+      await flush();
+
+      let respond!: (v: unknown) => void;
+      mockAgentApi.sendMessage.mockReturnValueOnce(new Promise((r) => { respond = r; }) as never);
+      const sending = publicActions.sendMessage('hello');
+      mockAgentApi.fetchChat.mockResolvedValueOnce(busyChat('ready'));
+      await pollInstances[0].options.onData?.({ status: ChatStatusBusy, updated_at: '2027-01-02T07:05:54Z' } as never);
+      expect(statusOf('u1')).toBe('ready');
+
+      respond({ chatId: 'chat-full-id-123', userMessage: busyChat('queued').chat_messages![0] });
+      await sending;
+      expect(statusOf('u1')).toBe('ready');
+    });
+
+    it('polling: while a message shows as queued, updated_at moving refetches', async () => {
+      const { ctx, statusOf } = withState({ getStreamEnabled: () => false });
+      createActions(ctx).internalActions.streamChat('chat-full-id-123');
+      await flush();
+      const poll = (at: string) => pollInstances[0].options.onData?.({ status: ChatStatusBusy, updated_at: at } as never);
+      mockAgentApi.fetchChat.mockClear();
+      mockAgentApi.fetchChat.mockResolvedValueOnce(busyChat('queued'));
+      await poll('2027-01-02T07:05:54Z');
+      expect(statusOf('u1')).toBe('queued');
+
+      mockAgentApi.fetchChat.mockResolvedValueOnce(busyChat('ready'));
+      await poll('2027-01-02T07:05:55Z');
+      expect(statusOf('u1')).toBe('ready');
+
+      // Nothing queued: the turn's own messages do not refetch.
+      await poll('2027-01-02T07:05:56Z');
+      expect(mockAgentApi.fetchChat).toHaveBeenCalledTimes(2);
     });
   });
 

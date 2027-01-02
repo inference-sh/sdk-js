@@ -7,6 +7,7 @@
 
 import type { AgentRunDTO, ChatDTO, ChatMessageDTO, ChatSettingsRequest, DeltaEvent, ElicitResult, ResourceStatusDTO } from '../types.js';
 import {
+  ChatMessageStatusQueued,
   ChatStatusAwaitingInput,
   ToolInvocationStatusAwaitingInput,
   ToolInvocationStatusInProgress,
@@ -255,6 +256,11 @@ export function createActions(ctx: ActionsContext): ActionsResult {
         dispatch({ type: 'SET_CONNECTION_STATUS', payload: 'connecting' });
         callbacks.onStatusChange?.('connecting');
       },
+      onConnect: async () => {
+        // The chat was fetched before the stream was open. What a running
+        // turn did in between (a queued message taken up) sent no event here.
+        if (isCurrent() && isChatBusy(getState().chat)) await resync();
+      },
       onReconnect: async () => {
         // Partial text from before the drop is replaced by the fetched messages.
         deltaAccums.clear();
@@ -372,8 +378,9 @@ export function createActions(ctx: ActionsContext): ActionsResult {
     // chat waits on a person (awaiting_input) the status stays put when a
     // card is raised or answered elsewhere, so there updated_at moving
     // refetches too; the api derives it from the chat and its surfaced
-    // interrupts. During a turn every message moves updated_at, so it is
-    // ignored outside awaiting_input.
+    // interrupts. So it does while a message shows as queued: the turn takes
+    // it up with the status unchanged. Otherwise every message of a turn
+    // moves updated_at, and it is ignored.
     let prevStatus: unknown;
     let prevUpdatedAt: string | undefined;
 
@@ -386,11 +393,13 @@ export function createActions(ctx: ActionsContext): ActionsResult {
       onData: async (statusData) => {
         if (!isCurrent()) return;
         const statusChanged = statusData.status !== prevStatus;
-        const interruptsMoved =
-          statusData.status === ChatStatusAwaitingInput && statusData.updated_at !== prevUpdatedAt;
+        const moved =
+          statusData.updated_at !== prevUpdatedAt &&
+          (statusData.status === ChatStatusAwaitingInput ||
+            getState().messages.some((m) => m.status === ChatMessageStatusQueued));
         prevStatus = statusData.status;
         prevUpdatedAt = statusData.updated_at;
-        if (!statusChanged && !interruptsMoved) return;
+        if (!statusChanged && !moved) return;
 
         // Fetch the chat (fetchChat loads messages)
         try {
@@ -484,9 +493,11 @@ export function createActions(ctx: ActionsContext): ActionsResult {
           // An open SSE stream owns the message: it may already have moved it
           // on (a message that ends a wait is taken up before this response
           // returns). Polling refetches only when the chat's status changes,
-          // so it shows the response, as does a chat with no stream yet.
+          // so it shows the response, as does a chat with no stream yet,
+          // unless a refetch meanwhile brought the message: that copy is newer.
           const manager = getStreamManager();
-          if (userMessage && !(manager instanceof StreamableManager)) dispatch({ type: 'UPDATE_MESSAGE', payload: userMessage });
+          const known = getState().messages.some((m) => m.id === userMessage?.id);
+          if (userMessage && !known && !(manager instanceof StreamableManager)) dispatch({ type: 'UPDATE_MESSAGE', payload: userMessage });
 
           if (newChatId && !manager) {
             if (!chatId) {

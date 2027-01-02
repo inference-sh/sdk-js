@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `StreamableManager` option `onConnect`: called once the first connection of a `reconnect` stream is open, before it is read.
+
+### Fixed
+- Agent chat: a message sent while the agent works no longer stays shown as queued after the agent took it up. The chat is read again once its first stream connects, polling refetches while a message is queued, and a send response no longer replaces a newer copy of the message.
+
 ## [0.61.1] - 2026-12-31
 
 ### Fixed

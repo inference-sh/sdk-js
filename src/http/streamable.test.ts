@@ -905,6 +905,30 @@ describe('StreamableManager reconnect', () => {
     expect(onEnd).toHaveBeenCalledTimes(1);
   });
 
+  it('reads the first stream only after onConnect settles, and calls it once', async () => {
+    const request = jest
+      .fn()
+      .mockResolvedValueOnce(response(['{"id":1}\n', networkError()]))
+      .mockResolvedValueOnce(response(['{"id":2}\n']));
+    let fetched!: () => void;
+    const onConnect = jest.fn(() => new Promise<void>((resolve) => { fetched = resolve; }));
+    const onReconnect = jest.fn();
+    const onData = jest.fn();
+    const manager = new StreamableManager({ request, reconnect: true, onConnect, onReconnect, onData });
+
+    const started = manager.start();
+    await jest.advanceTimersByTimeAsync(0);
+    expect(onConnect).toHaveBeenCalledTimes(1);
+    expect(onData).not.toHaveBeenCalled();
+
+    fetched();
+    await jest.advanceTimersByTimeAsync(1000);
+    await started;
+    expect(onData.mock.calls.map(([d]) => d)).toEqual([{ id: 1 }, { id: 2 }]);
+    expect(onConnect).toHaveBeenCalledTimes(1);
+    expect(onReconnect).toHaveBeenCalledTimes(1);
+  });
+
   it('reads the new stream only after onReconnect settles', async () => {
     const request = jest
       .fn()
