@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.62.0] - 2027-01-02
+
 ### Added
 - `StreamableManager` option `onConnect`: called once the first connection of a `reconnect` stream is open, before it is read.
 
